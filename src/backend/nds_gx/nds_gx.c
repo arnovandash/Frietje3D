@@ -1,0 +1,286 @@
+// Frietje3D backend for the Nintendo DS hardware geometry engine.
+//
+// Meshes arrive as pre-baked packed GX command lists (see f3d_bake.py) and
+// go to the GXFIFO by DMA. The CPU touches matrices and a few state
+// registers per mesh, never individual vertices.
+#if defined(F3D_TARGET_NDS)
+
+#include <string.h>
+
+#include <nds.h>
+
+#include "f3d_backend.h"
+#include "nds_gx_regs.h"
+
+#define GX_MAX_TEXTURES 8
+#define TEX_VRAM_BYTES (128 * 1024) // VRAM A
+#define PAL_VRAM_BYTES (64 * 1024)  // VRAM E
+#define CACHE_LINE 32
+
+// On-disk layouts, kept in sync with tools/f3d_bake/f3d_bake.py.
+typedef struct {
+    char magic[4];
+    uint16_t version;
+    uint16_t mesh_count;
+    uint32_t file_size;
+    uint32_t reserved;
+} f3dm_header;
+
+typedef struct {
+    uint32_t dl_offset;
+    uint32_t dl_words;
+    uint16_t polys;
+    uint16_t verts;
+    int16_t tex_index;
+    uint16_t flags;
+} f3dm_entry;
+
+typedef struct {
+    char magic[4];
+    uint16_t version;
+    uint8_t format;
+    uint8_t flags;
+    uint16_t width;
+    uint16_t height;
+    uint32_t tex_offset;
+    uint32_t tex_bytes;
+    uint32_t pal_offset;
+    uint16_t pal_colors;
+    uint8_t s_size;
+    uint8_t t_size;
+    uint32_t file_size;
+} f3dt_header;
+
+_Static_assert(sizeof(f3dm_header) == 16, "f3dm header layout");
+_Static_assert(sizeof(f3dm_entry) == 16, "f3dm entry layout");
+_Static_assert(sizeof(f3dt_header) == 32, "f3dt header layout");
+
+typedef struct {
+    const uint32_t *list; // in the staging arena, cache-line aligned
+    uint32_t words;
+    uint16_t polys;
+    uint16_t verts;
+    int16_t texture;
+    uint16_t flags;
+} gx_mesh;
+
+typedef struct {
+    uint32_t teximage_param;
+    uint32_t pltt_base;
+} gx_texture;
+
+static struct {
+    gx_mesh *meshes;
+    int mesh_count;
+    gx_texture textures[GX_MAX_TEXTURES];
+    int texture_count;
+    uint32_t tex_vram_used;
+    uint32_t pal_vram_used;
+    uint32_t light_vector;
+    uint32_t light_color;
+    f3d_frame_stats stats;
+} gx;
+
+static inline void gx_wait_idle(void)
+{
+    while (REG_F3D_GXSTAT & GXSTAT_BUSY)
+        ;
+}
+
+static void copy16(volatile uint16_t *dst, const uint8_t *src, uint32_t bytes)
+{
+    for (uint32_t i = 0; i + 1 < bytes; i += 2)
+        *dst++ = (uint16_t)(src[i] | (src[i + 1] << 8));
+}
+
+void f3d_backend_init(void)
+{
+    REG_F3D_POWCNT1 = POW_LCD | POW_2D_A | POW_2D_B | POW_3D_RENDER | POW_3D_GEOMETRY |
+                      POW_MAIN_ON_TOP;
+    REG_F3D_DISPCNT = DISPCNT_MODE_NORMAL | DISPCNT_BG0_ON | DISPCNT_BG0_IS_3D;
+
+    gx_wait_idle();
+    REG_F3D_GXSTAT = GXSTAT_STACK_ERROR_ACK; // also resets the projection stack
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
+    GX_CMD(GXCMD_MTX_POP) = GXSTAT_STACK_LEVEL(REG_F3D_GXSTAT);
+
+    REG_F3D_DISP3DCNT = D3D_TEXTURE | D3D_ANTIALIAS | D3D_ACK_UNDERFLOW | D3D_ACK_OVERFLOW;
+    REG_F3D_CLEAR_COLOR = RGB15(2, 3, 7) | (31u << 16); // opaque dark blue
+    REG_F3D_CLEAR_DEPTH = 0x7FFF;                        // far plane
+    GX_CMD(GXCMD_VIEWPORT) = 0 | (0 << 8) | (255u << 16) | (191u << 24);
+
+    for (uint32_t mode = GX_MTX_PROJECTION; mode <= GX_MTX_TEXTURE; mode++) {
+        if (mode == GX_MTX_POSITION)
+            continue; // covered by the position+vector mode
+        GX_CMD(GXCMD_MTX_MODE) = mode;
+        GX_CMD(GXCMD_MTX_IDENTITY) = 0;
+    }
+
+    gx.light_vector = 0x200u << 10; // straight down until set
+    gx.light_color = 0x7FFF;
+}
+
+int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size)
+{
+    f3dt_header h;
+    if (size < sizeof(h))
+        return -1;
+    memcpy(&h, f3dt, sizeof(h));
+    if (memcmp(h.magic, "F3DT", 4) != 0 || h.version != 1 || h.file_size > size)
+        return -1;
+    if (h.format < 2 || h.format > 4) // paletted 4, 16 and 256 colour only
+        return -1;
+    if (h.tex_offset + h.tex_bytes > h.file_size ||
+        h.pal_offset + h.pal_colors * 2u > h.file_size)
+        return -1;
+
+    // Palette bases are in 16-byte units (8 for the 4-colour format).
+    uint32_t pal_shift = h.format == 2 ? 3 : 4;
+    uint32_t tex_at = (gx.tex_vram_used + 7) & ~7u;
+    uint32_t pal_at = (gx.pal_vram_used + 15) & ~15u;
+    if (gx.texture_count >= GX_MAX_TEXTURES || tex_at + h.tex_bytes > TEX_VRAM_BYTES ||
+        pal_at + h.pal_colors * 2u > PAL_VRAM_BYTES)
+        return -1;
+
+    // The banks are only writable by the CPU while mapped as plain LCD memory.
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankE(VRAM_E_LCD);
+    copy16((volatile uint16_t *)VRAM_A + tex_at / 2, f3dt + h.tex_offset, h.tex_bytes);
+    copy16((volatile uint16_t *)VRAM_E + pal_at / 2, f3dt + h.pal_offset, h.pal_colors * 2u);
+    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+
+    gx_texture *t = &gx.textures[gx.texture_count];
+    t->teximage_param = (tex_at >> 3) | ((uint32_t)h.s_size << 20) |
+                        ((uint32_t)h.t_size << 23) | ((uint32_t)h.format << 26);
+    t->pltt_base = pal_at >> pal_shift;
+    gx.tex_vram_used = tex_at + h.tex_bytes;
+    gx.pal_vram_used = pal_at + h.pal_colors * 2u;
+    return gx.texture_count++;
+}
+
+int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
+                            f3d_arena *staging)
+{
+    f3dm_header h;
+    if (gx.meshes != NULL || size < sizeof(h)) // one pack for now
+        return -1;
+    memcpy(&h, f3dm, sizeof(h));
+    if (memcmp(h.magic, "F3DM", 4) != 0 || h.version != 1 || h.file_size > size ||
+        sizeof(h) + h.mesh_count * sizeof(f3dm_entry) > h.file_size)
+        return -1;
+
+    gx_mesh *meshes = f3d_arena_alloc(perm, h.mesh_count * sizeof(gx_mesh), 4);
+    if (meshes == NULL)
+        return -1;
+
+    for (int i = 0; i < h.mesh_count; i++) {
+        f3dm_entry e;
+        memcpy(&e, f3dm + sizeof(h) + i * sizeof(e), sizeof(e));
+        uint32_t bytes = e.dl_words * 4;
+        if (e.dl_words == 0 || e.dl_words > F3D_DMA_WORD_MASK || e.dl_offset > h.file_size ||
+            bytes > h.file_size - e.dl_offset)
+            return -1;
+
+        // Whole cache lines, so flushing never touches a neighbour.
+        uint32_t padded = (bytes + CACHE_LINE - 1) & ~(uint32_t)(CACHE_LINE - 1);
+        uint32_t *list = f3d_arena_alloc(staging, padded, CACHE_LINE);
+        if (list == NULL)
+            return -1;
+        memcpy(list, f3dm + e.dl_offset, bytes);
+        // DMA reads physical memory, so push the copy out of the data cache.
+        DC_FlushRange(list, padded);
+
+        meshes[i] = (gx_mesh){ list, e.dl_words, e.polys, e.verts, e.tex_index, e.flags };
+    }
+
+    gx.meshes = meshes;
+    gx.mesh_count = h.mesh_count;
+    return 0;
+}
+
+static uint32_t pack_dir10(fx32 v)
+{
+    int32_t x = v >> 3; // 20.12 -> 1.0.9
+    if (x > 511)
+        x = 511;
+    if (x < -512)
+        x = -512;
+    return (uint32_t)x & 0x3FF;
+}
+
+void f3d_backend_set_light(f3d_vec3 dir, uint16_t color)
+{
+    gx.light_vector = pack_dir10(dir.x) | (pack_dir10(dir.y) << 10) | (pack_dir10(dir.z) << 20);
+    gx.light_color = color & 0x7FFF; // light 0 in bits 30-31
+}
+
+ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
+{
+    gx.stats = (f3d_frame_stats){ 0 };
+
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
+    for (int i = 0; i < 16; i++)
+        GX_CMD(GXCMD_MTX_LOAD_4x4) = (uint32_t)projection[i];
+
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
+    for (int i = 0; i < 12; i++)
+        GX_CMD(GXCMD_MTX_LOAD_4x3) = (uint32_t)view[i];
+
+    // The hardware rotates the light by the current vector matrix when it
+    // is set, so setting it right after the view load keeps it world-fixed.
+    GX_CMD(GXCMD_LIGHT_VECTOR) = gx.light_vector;
+    GX_CMD(GXCMD_LIGHT_COLOR) = gx.light_color;
+}
+
+ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
+{
+    if (mesh < 0 || mesh >= gx.mesh_count)
+        return;
+    const gx_mesh *m = &gx.meshes[mesh];
+
+    if (m->texture >= 0 && m->texture < gx.texture_count) {
+        GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[m->texture].teximage_param;
+        GX_CMD(GXCMD_PLTT_BASE) = gx.textures[m->texture].pltt_base;
+    }
+
+    if (model != NULL) {
+        GX_CMD(GXCMD_MTX_PUSH) = 0;
+        for (int i = 0; i < 12; i++)
+            GX_CMD(GXCMD_MTX_MULT_4x3) = (uint32_t)model[i];
+    }
+
+    // Hand the baked list to DMA 3. It feeds the FIFO in bursts whenever
+    // the FIFO drops below half full, and the bit clears when it is done.
+    while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
+        ;
+    REG_F3D_DMA3SAD = (uint32_t)m->list;
+    REG_F3D_DMA3DAD = REG_F3D_GXFIFO_ADDR;
+    REG_F3D_DMA3CNT = F3D_DMA_ENABLE | F3D_DMA_START_GXFIFO | F3D_DMA_32BIT | F3D_DMA_DST_FIXED | m->words;
+    while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
+        ;
+
+    if (model != NULL)
+        GX_CMD(GXCMD_MTX_POP) = 1;
+
+    gx.stats.polys += m->polys;
+    gx.stats.verts += m->verts;
+    gx.stats.dl_words += m->words;
+}
+
+ITCM_CODE void f3d_backend_end_frame(void)
+{
+    // Let the geometry engine drain so the RAM counters are final.
+    gx_wait_idle();
+    uint32_t count = REG_F3D_RAM_COUNT;
+    gx.stats.hw_polys = count & 0xFFF;
+    gx.stats.hw_verts = (count >> 16) & 0x1FFF;
+    GX_CMD(GXCMD_SWAP_BUFFERS) = 0; // takes effect at the next VBlank
+}
+
+const f3d_frame_stats *f3d_backend_stats(void)
+{
+    return &gx.stats;
+}
+
+#endif // F3D_TARGET_NDS
