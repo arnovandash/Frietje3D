@@ -2,11 +2,14 @@
 
 A small 3D engine for the Nintendo DS, written in C11 on BlocksDS. This is Milestone 1: the core, the DS hardware backend, an offline asset baker and a benchmark ROM with an automated smoke test.
 
+**Used in:** [Elite: The New Kind for Nintendo DS](https://github.com/arnovandash/elite-newkind-ds), a complete game ported to the engine as its first proof of concept.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/core/` | SDK-free core: `fx32` 20.12 fixed point, sine LUT (DTCM), orbit camera, arena allocator, telemetry block |
+| `src/core/f3d_space.*` | 6-DOF basis (rotate, orthonormalize, lerp), `f3d_camera6`, floating-origin `f3d_space_relative`, integer only |
 | `src/backend/f3d_backend.h` | Backend interface, bound at compile time (`F3D_TARGET_NDS`), no vtables |
 | `src/backend/nds_gx/` | DS geometry engine backend: pipeline init, texture upload, display lists sent by DMA 3 to the GXFIFO |
 | `src/app/main.c` | Benchmark: grid and rotating lit cube on top, telemetry HUD on the bottom, fixed 30 Hz tick |
@@ -23,6 +26,10 @@ make host-test  # core tests with the host compiler
 ```
 
 The result is `frietje3d.nds`. The core is compiled as strict `-std=c11`. The backend and app use `-std=gnu11`, because the libnds headers need GNU extensions.
+
+## Render config and screen space
+
+`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0) and the W buffer. `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16. `f3d_backend_patch_mesh` rewrites one word of a loaded display list, for example to animate a material colour.
 
 ## Controls
 

@@ -12,7 +12,7 @@
 #include "f3d_backend.h"
 #include "nds_gx_regs.h"
 
-#define GX_MAX_TEXTURES 8
+#define GX_MAX_TEXTURES 16
 #define TEX_VRAM_BYTES (128 * 1024) // VRAM A
 #define PAL_VRAM_BYTES (64 * 1024)  // VRAM E
 #define CACHE_LINE 32
@@ -56,7 +56,7 @@ _Static_assert(sizeof(f3dm_entry) == 16, "f3dm entry layout");
 _Static_assert(sizeof(f3dt_header) == 32, "f3dt header layout");
 
 typedef struct {
-    const uint32_t *list; // in the staging arena, cache-line aligned
+    uint32_t *list; // in the staging arena, cache-line aligned
     uint32_t words;
     uint16_t polys;
     uint16_t verts;
@@ -78,6 +78,11 @@ static struct {
     uint32_t pal_vram_used;
     uint32_t light_vector;
     uint32_t light_color;
+    uint32_t clear_color;
+    uint32_t swap_param;
+    uint32_t viewport;      // last viewport command word
+    fx32 projection[16];    // last projection set, restored by end_screen
+    fx32 view[12];
     f3d_frame_stats stats;
 } gx;
 
@@ -105,9 +110,12 @@ void f3d_backend_init(void)
     GX_CMD(GXCMD_MTX_POP) = GXSTAT_STACK_LEVEL(REG_F3D_GXSTAT);
 
     REG_F3D_DISP3DCNT = D3D_TEXTURE | D3D_ANTIALIAS | D3D_ACK_UNDERFLOW | D3D_ACK_OVERFLOW;
-    REG_F3D_CLEAR_COLOR = RGB15(2, 3, 7) | (31u << 16); // opaque dark blue
+    gx.clear_color = RGB15(2, 3, 7) | (31u << 16); // opaque dark blue
+    REG_F3D_CLEAR_COLOR = gx.clear_color;
     REG_F3D_CLEAR_DEPTH = 0x7FFF;                        // far plane
-    GX_CMD(GXCMD_VIEWPORT) = 0 | (0 << 8) | (255u << 16) | (191u << 24);
+    gx.viewport = 0 | (0 << 8) | (255u << 16) | (191u << 24);
+    GX_CMD(GXCMD_VIEWPORT) = gx.viewport;
+    gx.swap_param = 0;
 
     for (uint32_t mode = GX_MTX_PROJECTION; mode <= GX_MTX_TEXTURE; mode++) {
         if (mode == GX_MTX_POSITION)
@@ -199,6 +207,17 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
     return 0;
 }
 
+void f3d_backend_patch_mesh(int mesh, uint32_t word, uint32_t value)
+{
+    if (mesh < 0 || mesh >= gx.mesh_count || word >= gx.meshes[mesh].words)
+        return;
+    uint32_t *p = &gx.meshes[mesh].list[word];
+    if (*p == value)
+        return;
+    *p = value;
+    DC_FlushRange(p, sizeof(*p)); // the list is read by DMA
+}
+
 static uint32_t pack_dir10(fx32 v)
 {
     int32_t x = v >> 3; // 20.12 -> 1.0.9
@@ -215,9 +234,42 @@ void f3d_backend_set_light(f3d_vec3 dir, uint16_t color)
     gx.light_color = color & 0x7FFF; // light 0 in bits 30-31
 }
 
+void f3d_backend_configure(const f3d_render_config *config)
+{
+    // Clear colour: BGR555, alpha 0 or 31, polygon ID 0 (bits 24-29), no fog.
+    gx.clear_color = (config->clear_color & 0x7FFFu) | (config->clear_transparent ? 0u : 31u << 16);
+    REG_F3D_CLEAR_COLOR = gx.clear_color;
+    gx.swap_param = config->w_buffer ? 2u : 0u; // bit 1: W buffering
+}
+
+void f3d_backend_set_viewport(int x, int y, int width, int height)
+{
+    // The hardware origin is bottom left: flip y around the 192 line screen.
+    uint32_t x1 = (uint32_t)x & 0xFF, x2 = (uint32_t)(x + width - 1) & 0xFF;
+    uint32_t y1 = (uint32_t)(191 - (y + height - 1)) & 0xFF, y2 = (uint32_t)(191 - y) & 0xFF;
+    gx.viewport = x1 | (y1 << 8) | (x2 << 16) | (y2 << 24);
+    GX_CMD(GXCMD_VIEWPORT) = gx.viewport;
+}
+
+ITCM_CODE static void load_projection(const fx32 projection[16])
+{
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
+    for (int i = 0; i < 16; i++)
+        GX_CMD(GXCMD_MTX_LOAD_4x4) = (uint32_t)projection[i];
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
+}
+
+void f3d_backend_set_projection(const fx32 projection[16])
+{
+    memcpy(gx.projection, projection, sizeof(gx.projection));
+    load_projection(projection);
+}
+
 ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
 {
     gx.stats = (f3d_frame_stats){ 0 };
+    memcpy(gx.projection, projection, sizeof(gx.projection));
+    memcpy(gx.view, view, sizeof(gx.view));
 
     GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
     for (int i = 0; i < 16; i++)
@@ -233,15 +285,17 @@ ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 vie
     GX_CMD(GXCMD_LIGHT_COLOR) = gx.light_color;
 }
 
-ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
+ITCM_CODE static void draw_mesh(int mesh, int texture, const fx32 *model)
 {
     if (mesh < 0 || mesh >= gx.mesh_count)
         return;
     const gx_mesh *m = &gx.meshes[mesh];
 
-    if (m->texture >= 0 && m->texture < gx.texture_count) {
-        GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[m->texture].teximage_param;
-        GX_CMD(GXCMD_PLTT_BASE) = gx.textures[m->texture].pltt_base;
+    if (texture >= 0 && texture < gx.texture_count) {
+        GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[texture].teximage_param;
+        GX_CMD(GXCMD_PLTT_BASE) = gx.textures[texture].pltt_base;
+    } else {
+        GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0; // texture state is sticky
     }
 
     if (model != NULL) {
@@ -268,6 +322,97 @@ ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
     gx.stats.dl_words += m->words;
 }
 
+ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
+{
+    if (mesh >= 0 && mesh < gx.mesh_count)
+        draw_mesh(mesh, gx.meshes[mesh].texture, model);
+}
+
+ITCM_CODE void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model)
+{
+    draw_mesh(mesh, texture, model);
+}
+
+// --- screen-space primitives ---
+//
+// The projection has a constant W = w, so clip X/Y map linearly onto the
+// 256x192 viewport and the W-buffer depth is exactly w. Vertices are sent as
+// raw 4.12 values of pixel * 16 (1/256 units), which keeps the whole screen
+// (and some margin, +-2048 px) inside the v16 range; the matrix scales it
+// back up. Viewport maps X in [-W, W] to 0..255 and Y in [-W, W] to the
+// bottom..top, hence the sign flip on Y.
+//   X = w * (2 * u) - w   with u = px / 256 (4.12 value)
+//   Y = w - (8/3) * w * v with v = py / 256
+#define SCREEN_POLY_ATTR (0xC0u | (31u << 16)) // front and back, opaque, no lights, id 0
+#define SCREEN_W_MAX 0x00FFFFFF               // W buffer is 24 bit
+
+static inline uint32_t screen_vtx_xy(int x, int y)
+{
+    return ((uint32_t)(y * 16) << 16) | ((uint32_t)(x * 16) & 0xFFFF);
+}
+
+void f3d_backend_begin_screen(fx32 w)
+{
+    if (w < FX_ONE)
+        w = FX_ONE;
+    if (w > SCREEN_W_MAX)
+        w = SCREEN_W_MAX;
+
+    fx32 m[16] = { 0 };
+    m[0] = 2 * w;
+    m[5] = -(w * 8) / 3; // w < 2^24, so w * 8 stays inside 32 bits
+    m[12] = -w;
+    m[13] = w;
+    m[15] = w;
+    load_projection(m);
+    GX_CMD(GXCMD_MTX_IDENTITY) = 0;
+    GX_CMD(GXCMD_VIEWPORT) = 0 | (0 << 8) | (255u << 16) | (191u << 24);
+
+    // Polygon attributes are latched at BEGIN_VTXS and the texture state is
+    // sticky, so set both explicitly.
+    GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0;
+    GX_CMD(GXCMD_POLYGON_ATTR) = SCREEN_POLY_ATTR;
+}
+
+void f3d_backend_screen_rect(int x, int y, int w, int h, uint16_t color)
+{
+    GX_CMD(GXCMD_COLOR) = color & 0x7FFF;
+    GX_CMD(GXCMD_BEGIN_VTXS) = 1; // quads
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x, y);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x + w, y);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x + w, y + h);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x, y + h);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    gx.stats.polys += 1;
+    gx.stats.verts += 4;
+}
+
+void f3d_backend_screen_line(int x0, int y0, int x1, int y1, uint16_t color)
+{
+    // A degenerate triangle (a, b, b) is drawn by the hardware as a 1 px line.
+    GX_CMD(GXCMD_COLOR) = color & 0x7FFF;
+    GX_CMD(GXCMD_BEGIN_VTXS) = 0; // triangles
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x0, y0);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x1, y1);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    GX_CMD(GXCMD_VTX_16) = screen_vtx_xy(x1, y1);
+    GX_CMD(GXCMD_VTX_16) = 0;
+    gx.stats.polys += 1;
+    gx.stats.verts += 3;
+}
+
+void f3d_backend_end_screen(void)
+{
+    load_projection(gx.projection);
+    for (int i = 0; i < 12; i++)
+        GX_CMD(GXCMD_MTX_LOAD_4x3) = (uint32_t)gx.view[i];
+    GX_CMD(GXCMD_VIEWPORT) = gx.viewport;
+}
+
 ITCM_CODE void f3d_backend_end_frame(void)
 {
     // Let the geometry engine drain so the RAM counters are final.
@@ -275,7 +420,7 @@ ITCM_CODE void f3d_backend_end_frame(void)
     uint32_t count = REG_F3D_RAM_COUNT;
     gx.stats.hw_polys = count & 0xFFF;
     gx.stats.hw_verts = (count >> 16) & 0x1FFF;
-    GX_CMD(GXCMD_SWAP_BUFFERS) = 0; // takes effect at the next VBlank
+    GX_CMD(GXCMD_SWAP_BUFFERS) = gx.swap_param; // takes effect at the next VBlank
 }
 
 const f3d_frame_stats *f3d_backend_stats(void)

@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 DEFAULT_IPC_CTL = os.environ.get(
-    "F3D_IPC_CTL", os.path.expanduser("~/Dropbox/_ds_dev/melonds-ipc/ipc_ctl.py"))
+    "F3D_IPC_CTL", os.path.join(os.path.dirname(ROOT), "melonds-ipc", "ipc_ctl.py"))
 DEFAULT_SOCKET = os.environ.get("SIM_IPC_SOCKET", "/tmp/sim_ipc.sock")
 
 # Mirrors src/core/telemetry.h (all fields are 32-bit little-endian words).

@@ -1,9 +1,11 @@
 // Host test for the SDK-free core. Built and run by `make host-test`.
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "arena.h"
 #include "camera.h"
+#include "f3d_space.h"
 
 static int failures;
 
@@ -88,6 +90,64 @@ int main(void)
     f3d_mat43_rotate_xy(m, 0, 0x4000, (f3d_vec3){ FX(1.0), FX(2.0), FX(3.0) });
     CHECK(near(m[0], 0, 1) && m[2] == -FX_ONE && m[4] == FX_ONE);
     CHECK(m[9] == FX(1.0) && m[10] == FX(2.0) && m[11] == FX(3.0));
+
+    // 6-DOF basis: stays orthonormal, lerp ends, view maps ahead to -Z
+    f3d_basis bs;
+    f3d_basis_identity(&bs);
+    for (int i = 0; i < 2000; i++) {
+        f3d_basis_rotate(&bs, 777 + i % 13, -1234, 555);
+        if (i % 16 == 15)
+            f3d_basis_orthonormalize(&bs);
+    }
+    f3d_basis_orthonormalize(&bs);
+    for (int a = 0; a < 3; a++)
+        for (int c = 0; c < 3; c++)
+            CHECK(near(fx_mul(bs.m[a * 3] , bs.m[c * 3]) + fx_mul(bs.m[a * 3 + 1], bs.m[c * 3 + 1]) +
+                           fx_mul(bs.m[a * 3 + 2], bs.m[c * 3 + 2]),
+                       a == c ? FX_ONE : 0, 6));
+    f3d_basis b0, b1, bl;
+    f3d_basis_identity(&b0);
+    b1 = bs;
+    f3d_basis_lerp(&bl, &b0, &b1, 0);
+    CHECK(memcmp(&bl, &b0, sizeof bl) == 0);
+    f3d_basis_lerp(&bl, &b0, &b1, FX_ONE);
+    CHECK(memcmp(&bl, &b1, sizeof bl) == 0);
+    f3d_basis_lerp(&bl, &b0, &b1, FX_HALF);
+    CHECK(near(bl.m[0], (b0.m[0] + b1.m[0]) / 2, 1));
+
+    f3d_camera6 c6 = { { 0, 0, 0 }, bs };
+    fx32 v6[12];
+    f3d_camera6_view(&c6, v6);
+    // the world direction the camera looks along (-Z row) maps to view -Z
+    fx32 fwd[3] = { -bs.m[6], -bs.m[7], -bs.m[8] }, r[3];
+    for (int c = 0; c < 3; c++)
+        r[c] = fx_mul(fwd[0], v6[c]) + fx_mul(fwd[1], v6[3 + c]) + fx_mul(fwd[2], v6[6 + c]);
+    CHECK(near(r[0], 0, 8) && near(r[1], 0, 8) && near(r[2], -FX_ONE, 8));
+    // identity camera: layout equals the existing view matrix convention
+    f3d_camera6 id6 = { { 0, 0, 0 }, b0 };
+    f3d_camera6_view(&id6, v6);
+    CHECK(v6[0] == FX_ONE && v6[4] == FX_ONE && v6[8] == FX_ONE && v6[1] == 0 && v6[9] == 0);
+    // a quarter yaw: nose turns to -X
+    f3d_basis_identity(&c6.basis);
+    f3d_basis_rotate(&c6.basis, 0, 0x4000, 0);
+    f3d_camera6_move(&c6, 0, 0, 1000);
+    CHECK(near(c6.pos.x, -1000, 2) && near(c6.pos.z, 0, 2));
+
+    // floating origin: exact near +/-2^30
+    f3d_ipos fo = { 1 << 30, -(1 << 30), (1 << 30) - 7 };
+    f3d_ipos fp = { (1 << 30) + 5, -(1 << 30) - 9, (1 << 30) + 1 };
+    f3d_vec3 rel = f3d_space_relative(&fp, &fo, 12);
+    CHECK(rel.x == 5 * 4096 && rel.y == -9 * 4096 && rel.z == 8 * 4096);
+    rel = f3d_space_relative(&fp, &fo, -1);
+    CHECK(rel.x == 2 && rel.y == -5 && rel.z == 4);
+    f3d_ipos hi = { INT32_MAX, INT32_MIN, 0 }, lo = { INT32_MAX - 3, INT32_MIN + 2, 0 };
+    rel = f3d_space_relative(&hi, &lo, 0);
+    CHECK(rel.x == 3 && rel.y == -2 && rel.z == 0);
+
+    // mat43_from_basis: basis rows then translation
+    fx32 mb[12];
+    f3d_mat43_from_basis(mb, &bs, (f3d_vec3){ 1, 2, 3 });
+    CHECK(memcmp(mb, bs.m, sizeof bs.m) == 0 && mb[9] == 1 && mb[10] == 2 && mb[11] == 3);
 
     printf(failures ? "core tests: %d FAILED\n" : "core tests: OK\n", failures);
     return failures ? 1 : 0;
