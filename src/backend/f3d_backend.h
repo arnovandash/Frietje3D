@@ -44,6 +44,10 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
 
 // Register a baked .f3dm mesh pack. The mesh, part and material tables go
 // into `perm`, the display lists are copied into `staging`, ready for DMA.
+// If `staging` is NULL, the pack must be 4-byte aligned, resident in RAM and
+// cache-clean (e.g. const .rodata): mesh/part tables and display lists are
+// used in place without copying, and only the mutable material table goes
+// into `perm`.
 // Returns the index of the first mesh, or -1 on error. Mesh N of the pack is
 // then drawn as (first + N). One pack can be loaded, so material numbers are
 // the ones the baker gave out.

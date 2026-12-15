@@ -195,17 +195,34 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
     memcpy(&h, f3dm, sizeof(h));
     uint32_t mesh_bytes = h.mesh_count * sizeof(f3dm_mesh);
     uint32_t part_bytes = h.part_count * sizeof(f3dm_part);
-    uint32_t table_bytes = mesh_bytes + part_bytes + h.material_count * sizeof(f3dm_material);
+    uint32_t mat_bytes = h.material_count * sizeof(f3dm_material);
+    uint32_t table_bytes = mesh_bytes + part_bytes + mat_bytes;
     if (memcmp(h.magic, "F3DM", 4) != 0 || h.version != F3DM_VERSION || h.file_size > size ||
         h.lists_offset != sizeof(h) + table_bytes || h.lists_offset >= h.file_size)
         return -1;
-
-    uint8_t *tables = f3d_arena_alloc(perm, table_bytes, 4);
-    if (tables == NULL)
+    if (staging == NULL && ((uintptr_t)f3dm & 3u) != 0)
         return -1;
-    memcpy(tables, f3dm + sizeof(h), table_bytes);
-    const f3dm_mesh *meshes = (const f3dm_mesh *)tables;
-    const f3dm_part *parts = (const f3dm_part *)(tables + mesh_bytes);
+
+    const f3dm_mesh *meshes;
+    const f3dm_part *parts;
+    f3dm_material *materials;
+    if (staging == NULL) {
+        meshes = (const f3dm_mesh *)(f3dm + sizeof(h));
+        parts = (const f3dm_part *)(f3dm + sizeof(h) + mesh_bytes);
+        uint8_t *mat_buf = f3d_arena_alloc(perm, mat_bytes, 4);
+        if (mat_buf == NULL)
+            return -1;
+        memcpy(mat_buf, f3dm + sizeof(h) + mesh_bytes + part_bytes, mat_bytes);
+        materials = (f3dm_material *)mat_buf;
+    } else {
+        uint8_t *tables = f3d_arena_alloc(perm, table_bytes, 4);
+        if (tables == NULL)
+            return -1;
+        memcpy(tables, f3dm + sizeof(h), table_bytes);
+        meshes = (const f3dm_mesh *)tables;
+        parts = (const f3dm_part *)(tables + mesh_bytes);
+        materials = (f3dm_material *)(tables + mesh_bytes + part_bytes);
+    }
 
     uint32_t list_bytes = h.file_size - h.lists_offset;
     for (int i = 0; i < h.mesh_count; i++)
@@ -218,18 +235,24 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
             return -1;
     }
 
-    // Whole cache lines, so flushing never touches a neighbour.
-    uint32_t padded = (list_bytes + CACHE_LINE - 1) & ~(uint32_t)(CACHE_LINE - 1);
-    uint8_t *lists = f3d_arena_alloc(staging, padded, CACHE_LINE);
-    if (lists == NULL)
-        return -1;
-    memcpy(lists, f3dm + h.lists_offset, list_bytes);
-    // DMA reads physical memory, so push the copy out of the data cache.
-    DC_FlushRange(lists, padded);
+    const uint8_t *lists;
+    if (staging == NULL) {
+        lists = f3dm + h.lists_offset;
+    } else {
+        // Whole cache lines, so flushing never touches a neighbour.
+        uint32_t padded = (list_bytes + CACHE_LINE - 1) & ~(uint32_t)(CACHE_LINE - 1);
+        uint8_t *dst = f3d_arena_alloc(staging, padded, CACHE_LINE);
+        if (dst == NULL)
+            return -1;
+        memcpy(dst, f3dm + h.lists_offset, list_bytes);
+        // DMA reads physical memory, so push the copy out of the data cache.
+        DC_FlushRange(dst, padded);
+        lists = dst;
+    }
 
     gx.meshes = meshes;
     gx.parts = parts;
-    gx.materials = (f3dm_material *)(tables + mesh_bytes + part_bytes);
+    gx.materials = materials;
     gx.lists = lists;
     gx.mesh_count = h.mesh_count;
     gx.material_count = h.material_count;
