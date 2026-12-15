@@ -434,12 +434,12 @@ def baked_counts(assets_dir):
             data = f.read()
     except OSError:
         return None
-    if data[:4] != b"F3DM":
+    if data[:4] != b"F3DM" or struct.unpack_from("<H", data, 4) != (2,):
         return None
     count, = struct.unpack_from("<H", data, 6)
     polys = verts = 0
     for i in range(count):
-        p, v = struct.unpack_from("<HH", data, 16 + 16 * i + 8)
+        p, v = struct.unpack_from("<HH", data, 20 + 24 * i + 20)
         polys, verts = polys + p, verts + v
     return polys, verts
 

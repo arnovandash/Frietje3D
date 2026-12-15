@@ -14,17 +14,29 @@ Binary formats (little-endian, every section 4-byte aligned)
 
   .f3dm
     0   char[4]  "F3DM"
-    4   u16      version (1)
+    4   u16      version (2)
     6   u16      mesh_count
     8   u32      file_size
-    12  u32      reserved (0)
-    16  mesh entries, 16 bytes each:
-          u32 dl_offset   byte offset of the display list from file start
-          u32 dl_words    length in 32-bit words
-          u16 polys       polygons submitted by the list
-          u16 verts       vertices submitted by the list
-          s16 tex_index   texture slot to bind, -1 for untextured
-          u16 flags       bit0 = lit (uses NORMAL), else vertex colours
+    12  u16      part_count
+    14  u16      material_count
+    16  u32      lists_offset  byte offset of the display lists
+    20  meshes, 24 bytes each:
+          s32 x, y, z, radius  bounding sphere, 20.12 model units
+          u16 first_part
+          u16 part_count
+          u16 polys            polygons submitted by all parts
+          u16 verts            vertices submitted by all parts
+    ..  parts, 12 bytes each:
+          u32 list             byte offset from lists_offset
+          u32 words            length in 32-bit words
+          u16 material
+          u16 reserved (0)
+    ..  materials, 16 bytes each, shared by the whole pack:
+          u32 dif_amb          GX command parameters, see Material
+          u32 spe_emi
+          u32 polygon_attr
+          s16 texture          texture slot to bind, -1 for untextured
+          u16 reserved (0)
     ..  display lists: packed GXFIFO command words, ready for DMA
 
   .f3dt
@@ -49,8 +61,9 @@ import math
 import os
 import struct
 import sys
+from collections import namedtuple
 
-F3DM_VERSION = 1
+F3DM_VERSION = 2
 F3DT_VERSION = 1
 
 FX_ONE = 4096          # 20.12 / 4.12 fixed point
@@ -75,13 +88,14 @@ GX_PARAM_COUNT = {
 
 GX_PRIM_QUADS = 1
 
+# DIF_AMB bit: the diffuse colour is also the current vertex colour
+DIF_VERTEX_COLOR = 1 << 15
+
 # POLYGON_ATTR bits
 POLY_LIGHT0 = 1 << 0
 POLY_BACK = 1 << 6
 POLY_FRONT = 1 << 7
 POLY_ALPHA_OPAQUE = 31 << 16
-
-MESH_FLAG_LIT = 1 << 0
 
 GX_TEXFMT_PAL16 = 3
 
@@ -116,6 +130,7 @@ class DisplayList:
 
     def __init__(self):
         self.commands = []
+        self.points = []    # vertex positions as baked, 4.12 integers
         self.polys = 0
         self.verts = 0
 
@@ -135,7 +150,9 @@ class DisplayList:
         self.cmd(GX_TEXCOORD, ((s * 16) & 0xFFFF) | (((t * 16) & 0xFFFF) << 16))
 
     def vertex(self, x, y, z):
-        self.cmd(GX_VTX_16, v16(x) | (v16(y) << 16), v16(z))
+        raw = v16(x), v16(y), v16(z)
+        self.cmd(GX_VTX_16, raw[0] | (raw[1] << 16), raw[2])
+        self.points.append(tuple(c - 0x10000 if c & 0x8000 else c for c in raw))
         self.verts += 1
 
     def begin_quads(self):
@@ -165,6 +182,66 @@ class DisplayList:
         return words
 
 
+class Material(namedtuple("Material", "dif_amb spe_emi polygon_attr texture name")):
+    """GX state sent before a part. Equal materials share one table entry.
+
+    A name keeps a material apart from others that look the same, so the game
+    can change it at run time without touching them (see material_index).
+    """
+    __slots__ = ()
+
+    @classmethod
+    def lit(cls, diffuse, ambient, polygon_attr, texture=-1, name=None):
+        return cls(diffuse | (ambient << 16), 0, polygon_attr, texture, name)
+
+    @classmethod
+    def unlit(cls, colour, polygon_attr, texture=-1, name=None):
+        """One flat colour. COLOR commands in the display list override it."""
+        return cls(colour | DIF_VERTEX_COLOR, 0, polygon_attr, texture, name)
+
+
+class Mesh:
+    """A list of parts, each one display list drawn with one material."""
+
+    def __init__(self, list_class=DisplayList):
+        self.list_class = list_class
+        self.parts = []
+
+    def part(self, material):
+        """Start a part and return its display list."""
+        dl = self.list_class()
+        self.parts.append((material, dl))
+        return dl
+
+    @property
+    def polys(self):
+        return sum(dl.polys for _, dl in self.parts)
+
+    @property
+    def verts(self):
+        return sum(dl.verts for _, dl in self.parts)
+
+    def bounds(self):
+        """Bounding sphere (x, y, z, radius) around the middle of the box."""
+        points = [p for _, dl in self.parts for p in dl.points]
+        centre = [(min(axis) + max(axis)) // 2 for axis in zip(*points)]
+        far = max(sum((a - b) ** 2 for a, b in zip(p, centre)) for p in points)
+        return (*centre, math.isqrt(far) + 1)
+
+
+def material_table(meshes):
+    """The distinct materials of a pack, in order of first use."""
+    return list(dict.fromkeys(m for mesh in meshes for m, _ in mesh.parts))
+
+
+def material_index(meshes, name):
+    """Material number of a named material, for the game's generated header."""
+    found = [i for i, m in enumerate(material_table(meshes)) if m.name == name]
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} materials are named {name!r}")
+    return found[0]
+
+
 def build_grid():
     """Ground reference grid on the y = 0 plane, drawn as thin quads.
 
@@ -173,15 +250,14 @@ def build_grid():
     lines that cross them, and with a 'less than' depth test the first
     polygon drawn wins.
     """
-    dl = DisplayList()
+    mesh = Mesh()
+    dl = mesh.part(Material.unlit(0, POLY_FRONT | POLY_BACK | POLY_ALPHA_OPAQUE))
     extent = 4
     half_width = 0.04
     grey = rgb15(11, 12, 14)
     x_axis = rgb15(28, 6, 6)    # line along X (z = 0)
     z_axis = rgb15(6, 10, 28)   # line along Z (x = 0)
 
-    dl.cmd(GX_POLYGON_ATTR, POLY_FRONT | POLY_BACK | POLY_ALPHA_OPAQUE)
-    dl.cmd(GX_TEXIMAGE_PARAM, 0)
     dl.begin_quads()
 
     def line_along_z(x, colour):
@@ -206,7 +282,7 @@ def build_grid():
         if i != 0:
             line_along_x(i, grey)
             line_along_z(i, grey)
-    return dl
+    return mesh
 
 
 def build_cube(tex_size):
@@ -215,13 +291,12 @@ def build_cube(tex_size):
     Quads wind counter-clockwise seen from outside, so the front-face-only
     polygon attribute culls the inside.
     """
-    dl = DisplayList()
+    mesh = Mesh()
+    dl = mesh.part(Material.lit(rgb15(31, 31, 31), rgb15(9, 9, 10),
+                                POLY_LIGHT0 | POLY_FRONT | POLY_ALPHA_OPAQUE, texture=0))
     h = 0.75
     axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
-    dl.cmd(GX_DIF_AMB, rgb15(31, 31, 31) | (rgb15(9, 9, 10) << 16))
-    dl.cmd(GX_SPE_EMI, 0)
-    dl.cmd(GX_POLYGON_ATTR, POLY_LIGHT0 | POLY_FRONT | POLY_ALPHA_OPAQUE)
     dl.begin_quads()
 
     for axis in range(3):
@@ -240,26 +315,32 @@ def build_cube(tex_size):
                 dl.texcoord(s, t)
                 dl.vertex(*pos)
             dl.quad_done()
-    return dl
+    return mesh
 
 
 def build_f3dm(meshes):
-    """meshes: list of (DisplayList, tex_index, flags)."""
-    header_size = 16 + 16 * len(meshes)
-    blobs = []
-    entries = b""
-    offset = header_size
-    for dl, tex_index, flags in meshes:
-        words = dl.pack()
-        blob = struct.pack(f"<{len(words)}I", *words)
-        entries += struct.pack("<IIHHhH", offset, len(words), dl.polys, dl.verts,
-                               tex_index, flags)
-        blobs.append(blob)
-        offset += len(blob)
-    header = struct.pack("<4sHHII", b"F3DM", F3DM_VERSION, len(meshes), offset, 0)
-    data = header + entries + b"".join(blobs)
-    assert len(data) == offset and offset % 4 == 0
-    return data
+    """Pack a list of Mesh objects."""
+    materials = material_table(meshes)
+    number = {m: i for i, m in enumerate(materials)}
+    mesh_table = part_table = lists = b""
+    part_count = 0
+    for mesh in meshes:
+        mesh_table += struct.pack("<4i4H", *mesh.bounds(), part_count, len(mesh.parts),
+                                  mesh.polys, mesh.verts)
+        for material, dl in mesh.parts:
+            words = dl.pack()
+            part_table += struct.pack("<IIHH", len(lists), len(words), number[material], 0)
+            lists += struct.pack(f"<{len(words)}I", *words)
+        part_count += len(mesh.parts)
+    material_bytes = b"".join(
+        struct.pack("<IIIhH", m.dif_amb, m.spe_emi, m.polygon_attr, m.texture, 0)
+        for m in materials)
+    tables = mesh_table + part_table + material_bytes
+    lists_offset = 20 + len(tables)
+    header = struct.pack("<4sHHIHHI", b"F3DM", F3DM_VERSION, len(meshes),
+                         lists_offset + len(lists), part_count, len(materials), lists_offset)
+    assert len(header) == 20 and lists_offset % 4 == 0
+    return header + tables + lists
 
 
 def build_checker_texture(size=32, cell=8):
@@ -352,7 +433,7 @@ def main(argv=None):
               file=sys.stderr)
         return 1
 
-    f3dm = build_f3dm([(grid, -1, 0), (cube, 0, MESH_FLAG_LIT)])
+    f3dm = build_f3dm([grid, cube])
     texels, palette = build_checker_texture(tex_size)
     f3dt = build_f3dt(texels, palette, tex_size, tex_size, GX_TEXFMT_PAL16)
     lut = build_sin_lut()

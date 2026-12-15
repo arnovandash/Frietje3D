@@ -20,4 +20,12 @@
 
 #define F3D_ALIGNED(n) __attribute__((aligned(n)))
 
+// 32-bit ARM code in a Thumb build, for functions full of 64-bit multiplies:
+// Thumb has no long multiply and calls a library routine for each one.
+#if defined(__arm__)
+#define F3D_ARM_CODE __attribute__((target("arm")))
+#else
+#define F3D_ARM_CODE
+#endif
+
 #endif // F3D_TYPES_H

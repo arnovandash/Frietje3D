@@ -124,7 +124,7 @@ docker: bake
 # --- host-side checks ---
 host-test: $(BAKE_STAMP)
 	@$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Isrc/core -I$(GENDIR) \
-		tests/test_core.c $(CORE_SOURCES) -o $(BUILD)/test_core
+		tests/test_core.c $(CORE_SOURCES) -o $(BUILD)/test_core -lm
 	@$(BUILD)/test_core
 
 verify:

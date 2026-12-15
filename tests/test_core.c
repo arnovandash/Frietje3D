@@ -1,10 +1,12 @@
 // Host test for the SDK-free core. Built and run by `make host-test`.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "arena.h"
 #include "camera.h"
+#include "f3d_frustum.h"
 #include "f3d_space.h"
 
 static int failures;
@@ -26,6 +28,46 @@ static fx32 dot3(const fx32 *m, int col_a, int col_b)
 {
     return fx_mul(m[col_a], m[col_b]) + fx_mul(m[3 + col_a], m[3 + col_b]) +
            fx_mul(m[6 + col_a], m[6 + col_b]);
+}
+
+static int32_t rnd(int32_t limit) // -limit..limit, repeatable
+{
+    static uint32_t s = 1;
+    s = s * 1664525u + 1013904223u;
+    return (int32_t)((int64_t)(s >> 1) * (2 * (int64_t)limit + 1) >> 31) - limit;
+}
+
+// Reference: signed distance of a view-space sphere to plane i, in floating
+// point. Below -1 LSB of radius slack the sphere is outside.
+static double plane_gap(const fx32 *p, int i, f3d_vec3 c, double radius)
+{
+    double n[4], s = (i & 1) ? -1.0 : 1.0;
+    for (int k = 0; k < 4; k++)
+        n[k] = p[4 * k + 3] + s * p[4 * k + i / 2];
+    double len = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    return n[0] * c.x + n[1] * c.y + n[2] * c.z + n[3] * 4096.0 + radius * len;
+}
+
+static void test_frustum(const fx32 *p, fx32 range, fx32 max_radius)
+{
+    f3d_frustum f;
+    f3d_frustum_from_projection(&f, p);
+    int outside = 0, missed = 0, wrong = 0;
+    for (int n = 0; n < 20000; n++) {
+        f3d_vec3 c = { rnd(range), rnd(range), rnd(range) };
+        fx32 r = abs(rnd(max_radius));
+        double gap = 1e300, loose = 1e300;
+        for (int i = 0; i < 6; i++) {
+            gap = fmin(gap, plane_gap(p, i, c, r));
+            loose = fmin(loose, plane_gap(p, i, c, r * 1.001 + 2));
+        }
+        bool culled = f3d_frustum_sphere_outside(&f, c, r);
+        outside += culled;
+        wrong += culled && gap >= 0;       // would drop something visible
+        missed += !culled && loose < 0;    // clearly outside, but drawn
+    }
+    CHECK(wrong == 0 && missed == 0);
+    CHECK(outside > 1000 && outside < 19999);
 }
 
 int main(void)
@@ -148,6 +190,59 @@ int main(void)
     fx32 mb[12];
     f3d_mat43_from_basis(mb, &bs, (f3d_vec3){ 1, 2, 3 });
     CHECK(memcmp(mb, bs.m, sizeof bs.m) == 0 && mb[9] == 1 && mb[10] == 2 && mb[11] == 3);
+
+    // length: never short, at most 0.02 % + 1 long
+    CHECK(f3d_length_up(0, 0, 0) == 0 && f3d_length_up(-3, 4, 0) == 5);
+    CHECK(f3d_length_up(INT32_MIN, INT32_MIN, 0) == INT32_MAX);
+    for (int n = 0; n < 20000; n++) {
+        int32_t lim = INT32_MAX >> (n % 30) >> 1;
+        fx32 x = rnd(lim), y = rnd(lim), z = rnd(lim);
+        double exact = sqrt((double)x * x + (double)y * y + (double)z * z);
+        double got = f3d_length_up(x, y, z);
+        CHECK(got >= exact && got <= exact * 1.0002 + 1);
+    }
+
+    // frustum: the 60 degree bench camera, and one without a far plane whose
+    // matrix is scaled up, as Elite uses for planets
+    f3d_perspective(F3D_DEG(60), FX(256.0 / 192.0), FX(0.5), FX(32.0), proj);
+    test_frustum(proj, FX(40.0), FX(6.0));
+    fx32 wide[16] = { [0] = FX(2.0), [5] = FX(2.667), [9] = FX(-0.448), [10] = -FX_ONE,
+                      [11] = -FX_ONE, [14] = FX(-0.2) };
+    test_frustum(wide, FX(4000.0), FX(300.0));
+    for (int i = 0; i < 16; i++)
+        wide[i] *= 72;
+    test_frustum(wide, FX(4000.0), FX(300.0));
+    f3d_frustum open;
+    f3d_frustum_from_projection(&open, wide);
+    CHECK(!f3d_frustum_sphere_outside(&open, (f3d_vec3){ 0, 0, FX(-500000.0) }, 1));
+    CHECK(f3d_frustum_sphere_outside(&open, (f3d_vec3){ 0, 0, FX(5.0) }, FX(4.0)));
+
+    // sphere transform: every point of the sphere stays inside
+    for (int n = 0; n < 500; n++) {
+        f3d_basis_rotate(&bs, rnd(9000), rnd(9000), rnd(9000));
+        f3d_basis_orthonormalize(&bs);
+        f3d_mat43_from_basis(mb, &bs, (f3d_vec3){ rnd(FX(900.0)), rnd(FX(900.0)), rnd(FX(900.0)) });
+        fx32 scale = n & 1 ? FX_ONE : FX(0.5) + abs(rnd(FX(2.0)));
+        for (int i = 0; i < 9; i++)
+            mb[i] = fx_mul(mb[i], scale);
+        f3d_vec3 c = { rnd(FX(3.0)), rnd(FX(3.0)), rnd(FX(3.0)) };
+        fx32 r = FX(4.0), grown = f3d_mat43_radius(mb, r);
+        f3d_vec3 moved = f3d_mat43_point(mb, c);
+        if (scale > FX(1.02))
+            CHECK(near(grown, fx_mul(r, scale), 24));
+        else
+            CHECK(grown <= FX(4.09));
+        for (int k = 0; k < 6; k++) {
+            double v[3] = { c.x, c.y, c.z }, d2 = 0;
+            v[k / 2] += (k & 1) ? -r : r;
+            double to[3] = { moved.x, moved.y, moved.z };
+            for (int a = 0; a < 3; a++) {
+                double q = (v[0] * mb[a] + v[1] * mb[3 + a] + v[2] * mb[6 + a]) / 4096 + mb[9 + a];
+                d2 += (q - to[a]) * (q - to[a]);
+            }
+            CHECK(sqrt(d2) <= grown);
+        }
+    }
 
     printf(failures ? "core tests: %d FAILED\n" : "core tests: OK\n", failures);
     return failures ? 1 : 0;

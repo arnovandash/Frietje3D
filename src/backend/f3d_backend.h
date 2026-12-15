@@ -19,9 +19,9 @@
 #error "No backend selected: define F3D_TARGET_NDS or F3D_TARGET_GBA"
 #endif
 
-#define F3D_MESH_FLAG_LIT 0x0001
-
 typedef struct {
+    uint32_t meshes;    // meshes submitted
+    uint32_t culled;    // meshes skipped, bounds outside the view
     uint32_t polys;     // polygons submitted, from the baked mesh table
     uint32_t verts;     // vertices submitted
     uint32_t dl_words;  // display-list words handed to the hardware
@@ -42,17 +42,18 @@ void f3d_backend_init(void);
 // Returns a texture slot (>= 0), or -1 if the data is invalid or does not fit.
 int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
 
-// Register a baked .f3dm mesh pack. The mesh table goes into `perm`, the
-// display lists are copied into `staging` (cache-line aligned, ready for
-// DMA). Returns the index of the first mesh, or -1 on error. Mesh N of the
-// pack is then drawn as (first + N).
+// Register a baked .f3dm mesh pack. The mesh, part and material tables go
+// into `perm`, the display lists are copied into `staging`, ready for DMA.
+// Returns the index of the first mesh, or -1 on error. Mesh N of the pack is
+// then drawn as (first + N). One pack can be loaded, so material numbers are
+// the ones the baker gave out.
 int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
                             f3d_arena *staging);
 
-// Overwrite one word of a loaded mesh's display list, for example the colour
-// of an animated material. `word` is the index the baker reported. Call it
-// between draws. Out of range arguments are ignored.
-void f3d_backend_patch_mesh(int mesh, uint32_t word, uint32_t value);
+// Change the colours (BGR555) of a material, for every mesh that uses it,
+// from the next draw on. Unlit materials show `diffuse`. Out of range
+// materials are ignored.
+void f3d_backend_set_material_color(int material, uint16_t diffuse, uint16_t ambient);
 
 // Directional light 0. `dir` is the world-space direction the light
 // travels in (unit length), colour is BGR555.
@@ -60,7 +61,8 @@ void f3d_backend_set_light(f3d_vec3 dir, uint16_t color);
 
 void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12]);
 
-// Draw one mesh. `model` is a 4x3 model matrix, or NULL for identity.
+// Draw one mesh, unless its bounding sphere is outside the view. `model` is
+// a 4x3 model matrix (rotation, scale, translation), or NULL for identity.
 void f3d_backend_draw_mesh(int mesh, const fx32 *model);
 
 // Finish the frame and queue the buffer swap for the next VBlank.
@@ -78,7 +80,7 @@ void f3d_backend_set_viewport(int x, int y, int width, int height);
 // position+vector mode.
 void f3d_backend_set_projection(const fx32 projection[16]);
 
-// Like draw_mesh, but uses `texture` instead of the mesh's baked slot.
+// Like draw_mesh, but uses `texture` instead of the materials' baked slots.
 void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model);
 
 // Flat-coloured screen-space primitives (stars, particles). Pixels of the

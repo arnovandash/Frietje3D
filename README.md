@@ -10,6 +10,7 @@ A small 3D engine for the Nintendo DS, written in C11 on BlocksDS. This is Miles
 |---|---|
 | `src/core/` | SDK-free core: `fx32` 20.12 fixed point, sine LUT (DTCM), orbit camera, arena allocator, telemetry block |
 | `src/core/f3d_space.*` | 6-DOF basis (rotate, orthonormalize, lerp), `f3d_camera6`, floating-origin `f3d_space_relative`, integer only |
+| `src/core/f3d_frustum.*` | View frustum from a projection matrix, bounding-sphere test |
 | `src/backend/f3d_backend.h` | Backend interface, bound at compile time (`F3D_TARGET_NDS`), no vtables |
 | `src/backend/nds_gx/` | DS geometry engine backend: pipeline init, texture upload, display lists sent by DMA 3 to the GXFIFO |
 | `src/app/main.c` | Benchmark: grid and rotating lit cube on top, telemetry HUD on the bottom, fixed 30 Hz tick |
@@ -29,7 +30,14 @@ The result is `frietje3d.nds`. The core is compiled as strict `-std=c11`. The ba
 
 ## Render config and screen space
 
-`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0) and the W buffer. `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16. `f3d_backend_patch_mesh` rewrites one word of a loaded display list, for example to animate a material colour.
+`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0) and the W buffer. `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16.
+
+## Meshes, materials and culling
+
+A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes, parts and materials. A mesh is a list of parts, and each part is one display list drawn with one material: colours, polygon attributes and a texture slot. Equal materials are stored once for the whole pack.
+
+- **Changing colours:** give a material a name in the baker, look up its number with `material_index`, and call `f3d_backend_set_material_color` at run time. Every mesh that uses it changes.
+- **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
 
 ## Controls
 

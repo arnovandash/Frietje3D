@@ -1,8 +1,8 @@
 // Frietje3D backend for the Nintendo DS hardware geometry engine.
 //
 // Meshes arrive as pre-baked packed GX command lists (see f3d_bake.py) and
-// go to the GXFIFO by DMA. The CPU touches matrices and a few state
-// registers per mesh, never individual vertices.
+// go to the GXFIFO by DMA. The CPU touches matrices and a few material
+// registers per part, never individual vertices.
 #if defined(F3D_TARGET_NDS)
 
 #include <string.h>
@@ -10,6 +10,7 @@
 #include <nds.h>
 
 #include "f3d_backend.h"
+#include "f3d_frustum.h"
 #include "nds_gx_regs.h"
 
 #define GX_MAX_TEXTURES 16
@@ -17,23 +18,43 @@
 #define PAL_VRAM_BYTES (64 * 1024)  // VRAM E
 #define CACHE_LINE 32
 
-// On-disk layouts, kept in sync with tools/f3d_bake/f3d_bake.py.
+// On-disk layouts, kept in sync with tools/f3d_bake/f3d_bake.py. The .f3dm
+// tables follow the header in this order: meshes, parts, materials.
+#define F3DM_VERSION 2
+
 typedef struct {
     char magic[4];
     uint16_t version;
     uint16_t mesh_count;
     uint32_t file_size;
-    uint32_t reserved;
+    uint16_t part_count;
+    uint16_t material_count;
+    uint32_t lists_offset; // display lists, up to the end of the file
 } f3dm_header;
 
 typedef struct {
-    uint32_t dl_offset;
-    uint32_t dl_words;
+    f3d_vec3 centre; // bounding sphere, model space
+    fx32 radius;
+    uint16_t first_part;
+    uint16_t part_count;
     uint16_t polys;
     uint16_t verts;
-    int16_t tex_index;
-    uint16_t flags;
-} f3dm_entry;
+} f3dm_mesh;
+
+typedef struct {
+    uint32_t list; // byte offset into the display lists
+    uint32_t words;
+    uint16_t material;
+    uint16_t reserved;
+} f3dm_part;
+
+typedef struct {
+    uint32_t dif_amb; // command parameters, sent as they are
+    uint32_t spe_emi;
+    uint32_t polygon_attr;
+    int16_t texture; // slot, -1 for untextured
+    uint16_t reserved;
+} f3dm_material;
 
 typedef struct {
     char magic[4];
@@ -51,18 +72,11 @@ typedef struct {
     uint32_t file_size;
 } f3dt_header;
 
-_Static_assert(sizeof(f3dm_header) == 16, "f3dm header layout");
-_Static_assert(sizeof(f3dm_entry) == 16, "f3dm entry layout");
+_Static_assert(sizeof(f3dm_header) == 20, "f3dm header layout");
+_Static_assert(sizeof(f3dm_mesh) == 24, "f3dm mesh layout");
+_Static_assert(sizeof(f3dm_part) == 12, "f3dm part layout");
+_Static_assert(sizeof(f3dm_material) == 16, "f3dm material layout");
 _Static_assert(sizeof(f3dt_header) == 32, "f3dt header layout");
-
-typedef struct {
-    uint32_t *list; // in the staging arena, cache-line aligned
-    uint32_t words;
-    uint16_t polys;
-    uint16_t verts;
-    int16_t texture;
-    uint16_t flags;
-} gx_mesh;
 
 typedef struct {
     uint32_t teximage_param;
@@ -70,8 +84,12 @@ typedef struct {
 } gx_texture;
 
 static struct {
-    gx_mesh *meshes;
+    const f3dm_mesh *meshes; // tables in the permanent arena, as on disk
+    const f3dm_part *parts;
+    f3dm_material *materials; // colours can change at run time
+    const uint8_t *lists;     // in the staging arena
     int mesh_count;
+    int material_count;
     gx_texture textures[GX_MAX_TEXTURES];
     int texture_count;
     uint32_t tex_vram_used;
@@ -83,6 +101,7 @@ static struct {
     uint32_t viewport;      // last viewport command word
     fx32 projection[16];    // last projection set, restored by end_screen
     fx32 view[12];
+    f3d_frustum frustum;    // of that projection
     f3d_frame_stats stats;
 } gx;
 
@@ -174,48 +193,56 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
     if (gx.meshes != NULL || size < sizeof(h)) // one pack for now
         return -1;
     memcpy(&h, f3dm, sizeof(h));
-    if (memcmp(h.magic, "F3DM", 4) != 0 || h.version != 1 || h.file_size > size ||
-        sizeof(h) + h.mesh_count * sizeof(f3dm_entry) > h.file_size)
+    uint32_t mesh_bytes = h.mesh_count * sizeof(f3dm_mesh);
+    uint32_t part_bytes = h.part_count * sizeof(f3dm_part);
+    uint32_t table_bytes = mesh_bytes + part_bytes + h.material_count * sizeof(f3dm_material);
+    if (memcmp(h.magic, "F3DM", 4) != 0 || h.version != F3DM_VERSION || h.file_size > size ||
+        h.lists_offset != sizeof(h) + table_bytes || h.lists_offset >= h.file_size)
         return -1;
 
-    gx_mesh *meshes = f3d_arena_alloc(perm, h.mesh_count * sizeof(gx_mesh), 4);
-    if (meshes == NULL)
+    uint8_t *tables = f3d_arena_alloc(perm, table_bytes, 4);
+    if (tables == NULL)
         return -1;
+    memcpy(tables, f3dm + sizeof(h), table_bytes);
+    const f3dm_mesh *meshes = (const f3dm_mesh *)tables;
+    const f3dm_part *parts = (const f3dm_part *)(tables + mesh_bytes);
 
-    for (int i = 0; i < h.mesh_count; i++) {
-        f3dm_entry e;
-        memcpy(&e, f3dm + sizeof(h) + i * sizeof(e), sizeof(e));
-        uint32_t bytes = e.dl_words * 4;
-        if (e.dl_words == 0 || e.dl_words > F3D_DMA_WORD_MASK || e.dl_offset > h.file_size ||
-            bytes > h.file_size - e.dl_offset)
+    uint32_t list_bytes = h.file_size - h.lists_offset;
+    for (int i = 0; i < h.mesh_count; i++)
+        if (meshes[i].first_part + meshes[i].part_count > h.part_count)
             return -1;
-
-        // Whole cache lines, so flushing never touches a neighbour.
-        uint32_t padded = (bytes + CACHE_LINE - 1) & ~(uint32_t)(CACHE_LINE - 1);
-        uint32_t *list = f3d_arena_alloc(staging, padded, CACHE_LINE);
-        if (list == NULL)
+    for (int i = 0; i < h.part_count; i++) {
+        const f3dm_part *p = &parts[i];
+        if (p->material >= h.material_count || p->words == 0 || p->words > F3D_DMA_WORD_MASK ||
+            (p->list & 3) != 0 || p->list > list_bytes || p->words * 4 > list_bytes - p->list)
             return -1;
-        memcpy(list, f3dm + e.dl_offset, bytes);
-        // DMA reads physical memory, so push the copy out of the data cache.
-        DC_FlushRange(list, padded);
-
-        meshes[i] = (gx_mesh){ list, e.dl_words, e.polys, e.verts, e.tex_index, e.flags };
     }
 
+    // Whole cache lines, so flushing never touches a neighbour.
+    uint32_t padded = (list_bytes + CACHE_LINE - 1) & ~(uint32_t)(CACHE_LINE - 1);
+    uint8_t *lists = f3d_arena_alloc(staging, padded, CACHE_LINE);
+    if (lists == NULL)
+        return -1;
+    memcpy(lists, f3dm + h.lists_offset, list_bytes);
+    // DMA reads physical memory, so push the copy out of the data cache.
+    DC_FlushRange(lists, padded);
+
     gx.meshes = meshes;
+    gx.parts = parts;
+    gx.materials = (f3dm_material *)(tables + mesh_bytes + part_bytes);
+    gx.lists = lists;
     gx.mesh_count = h.mesh_count;
+    gx.material_count = h.material_count;
     return 0;
 }
 
-void f3d_backend_patch_mesh(int mesh, uint32_t word, uint32_t value)
+void f3d_backend_set_material_color(int material, uint16_t diffuse, uint16_t ambient)
 {
-    if (mesh < 0 || mesh >= gx.mesh_count || word >= gx.meshes[mesh].words)
+    if (material < 0 || material >= gx.material_count)
         return;
-    uint32_t *p = &gx.meshes[mesh].list[word];
-    if (*p == value)
-        return;
-    *p = value;
-    DC_FlushRange(p, sizeof(*p)); // the list is read by DMA
+    uint32_t *p = &gx.materials[material].dif_amb;
+    // Bit 15 (diffuse is also the vertex colour) belongs to the material.
+    *p = (*p & 0x8000u) | (diffuse & 0x7FFFu) | (uint32_t)(ambient & 0x7FFF) << 16;
 }
 
 static uint32_t pack_dir10(fx32 v)
@@ -262,6 +289,7 @@ ITCM_CODE static void load_projection(const fx32 projection[16])
 void f3d_backend_set_projection(const fx32 projection[16])
 {
     memcpy(gx.projection, projection, sizeof(gx.projection));
+    f3d_frustum_from_projection(&gx.frustum, projection);
     load_projection(projection);
 }
 
@@ -269,6 +297,7 @@ ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 vie
 {
     gx.stats = (f3d_frame_stats){ 0 };
     memcpy(gx.projection, projection, sizeof(gx.projection));
+    f3d_frustum_from_projection(&gx.frustum, projection);
     memcpy(gx.view, view, sizeof(gx.view));
 
     GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
@@ -285,17 +314,27 @@ ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 vie
     GX_CMD(GXCMD_LIGHT_COLOR) = gx.light_color;
 }
 
-ITCM_CODE static void draw_mesh(int mesh, int texture, const fx32 *model)
+static bool outside_view(const f3dm_mesh *m, const fx32 *model)
+{
+    f3d_vec3 centre = m->centre;
+    fx32 radius = m->radius;
+    if (model != NULL) {
+        centre = f3d_mat43_point(model, centre);
+        radius = f3d_mat43_radius(model, radius);
+    }
+    centre = f3d_mat43_point(gx.view, centre); // the view is rigid
+    return f3d_frustum_sphere_outside(&gx.frustum, centre, radius);
+}
+
+// `texture` replaces the texture of every material, unless it is NULL.
+ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
 {
     if (mesh < 0 || mesh >= gx.mesh_count)
         return;
-    const gx_mesh *m = &gx.meshes[mesh];
-
-    if (texture >= 0 && texture < gx.texture_count) {
-        GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[texture].teximage_param;
-        GX_CMD(GXCMD_PLTT_BASE) = gx.textures[texture].pltt_base;
-    } else {
-        GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0; // texture state is sticky
+    const f3dm_mesh *m = &gx.meshes[mesh];
+    if (outside_view(m, model)) {
+        gx.stats.culled++;
+        return;
     }
 
     if (model != NULL) {
@@ -304,33 +343,49 @@ ITCM_CODE static void draw_mesh(int mesh, int texture, const fx32 *model)
             GX_CMD(GXCMD_MTX_MULT_4x3) = (uint32_t)model[i];
     }
 
-    // Hand the baked list to DMA 3. It feeds the FIFO in bursts whenever
-    // the FIFO drops below half full, and the bit clears when it is done.
-    while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
-        ;
-    REG_F3D_DMA3SAD = (uint32_t)m->list;
-    REG_F3D_DMA3DAD = REG_F3D_GXFIFO_ADDR;
-    REG_F3D_DMA3CNT = F3D_DMA_ENABLE | F3D_DMA_START_GXFIFO | F3D_DMA_32BIT | F3D_DMA_DST_FIXED | m->words;
-    while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
-        ;
+    const f3dm_part *part = &gx.parts[m->first_part];
+    for (int i = 0; i < m->part_count; i++, part++) {
+        const f3dm_material *mat = &gx.materials[part->material];
+        int slot = texture != NULL ? *texture : mat->texture;
+        GX_CMD(GXCMD_DIF_AMB) = mat->dif_amb;
+        GX_CMD(GXCMD_SPE_EMI) = mat->spe_emi;
+        GX_CMD(GXCMD_POLYGON_ATTR) = mat->polygon_attr;
+        if (slot >= 0 && slot < gx.texture_count) {
+            GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[slot].teximage_param;
+            GX_CMD(GXCMD_PLTT_BASE) = gx.textures[slot].pltt_base;
+        } else {
+            GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0; // texture state is sticky
+        }
+
+        // Hand the baked list to DMA 3. It feeds the FIFO in bursts whenever
+        // the FIFO drops below half full, and the bit clears when it is done.
+        while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
+            ;
+        REG_F3D_DMA3SAD = (uint32_t)(gx.lists + part->list);
+        REG_F3D_DMA3DAD = REG_F3D_GXFIFO_ADDR;
+        REG_F3D_DMA3CNT = F3D_DMA_ENABLE | F3D_DMA_START_GXFIFO | F3D_DMA_32BIT |
+                          F3D_DMA_DST_FIXED | part->words;
+        while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
+            ;
+        gx.stats.dl_words += part->words;
+    }
 
     if (model != NULL)
         GX_CMD(GXCMD_MTX_POP) = 1;
 
+    gx.stats.meshes++;
     gx.stats.polys += m->polys;
     gx.stats.verts += m->verts;
-    gx.stats.dl_words += m->words;
 }
 
 ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
 {
-    if (mesh >= 0 && mesh < gx.mesh_count)
-        draw_mesh(mesh, gx.meshes[mesh].texture, model);
+    draw_mesh(mesh, NULL, model);
 }
 
 ITCM_CODE void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model)
 {
-    draw_mesh(mesh, texture, model);
+    draw_mesh(mesh, &texture, model);
 }
 
 // --- screen-space primitives ---
