@@ -74,6 +74,10 @@ GX_COLOR = 0x20
 GX_NORMAL = 0x21
 GX_TEXCOORD = 0x22
 GX_VTX_16 = 0x23
+GX_VTX_10 = 0x24
+GX_VTX_XY = 0x25
+GX_VTX_XZ = 0x26
+GX_VTX_YZ = 0x27
 GX_POLYGON_ATTR = 0x29
 GX_TEXIMAGE_PARAM = 0x2A
 GX_DIF_AMB = 0x30
@@ -82,6 +86,7 @@ GX_BEGIN_VTXS = 0x40
 
 GX_PARAM_COUNT = {
     GX_COLOR: 1, GX_NORMAL: 1, GX_TEXCOORD: 1, GX_VTX_16: 2,
+    GX_VTX_10: 1, GX_VTX_XY: 1, GX_VTX_XZ: 1, GX_VTX_YZ: 1,
     GX_POLYGON_ATTR: 1, GX_TEXIMAGE_PARAM: 1, GX_DIF_AMB: 1, GX_SPE_EMI: 1,
     GX_BEGIN_VTXS: 1,
 }
@@ -133,6 +138,7 @@ class DisplayList:
         self.points = []    # vertex positions as baked, 4.12 integers
         self.polys = 0
         self.verts = 0
+        self._last_raw = None
 
     def cmd(self, op, *params):
         if len(params) != GX_PARAM_COUNT[op]:
@@ -151,7 +157,20 @@ class DisplayList:
 
     def vertex(self, x, y, z):
         raw = v16(x), v16(y), v16(z)
-        self.cmd(GX_VTX_16, raw[0] | (raw[1] << 16), raw[2])
+        if (raw[0] & 0x3F) == 0 and (raw[1] & 0x3F) == 0 and (raw[2] & 0x3F) == 0:
+            p = (((raw[0] >> 6) & 0x3FF) |
+                 (((raw[1] >> 6) & 0x3FF) << 10) |
+                 (((raw[2] >> 6) & 0x3FF) << 20))
+            self.cmd(GX_VTX_10, p)
+        elif self._last_raw is not None and raw[2] == self._last_raw[2]:
+            self.cmd(GX_VTX_XY, raw[0] | (raw[1] << 16))
+        elif self._last_raw is not None and raw[1] == self._last_raw[1]:
+            self.cmd(GX_VTX_XZ, raw[0] | (raw[2] << 16))
+        elif self._last_raw is not None and raw[0] == self._last_raw[0]:
+            self.cmd(GX_VTX_YZ, raw[1] | (raw[2] << 16))
+        else:
+            self.cmd(GX_VTX_16, raw[0] | (raw[1] << 16), raw[2])
+        self._last_raw = raw
         self.points.append(tuple(c - 0x10000 if c & 0x8000 else c for c in raw))
         self.verts += 1
 
