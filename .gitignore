@@ -1,0 +1,7 @@
+build/
+*.nds
+*.png
+__pycache__/
+*.pyc
+.DS_Store
+compile_commands.json
