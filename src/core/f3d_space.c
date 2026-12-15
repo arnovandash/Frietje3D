@@ -34,7 +34,24 @@ void f3d_basis_rotate(f3d_basis *b, int32_t pitch, int32_t yaw, int32_t roll)
     }
 }
 
-static uint32_t isqrt64(uint64_t n)
+F3D_HOT_CODE F3D_ARM_CODE static uint32_t isqrt32(uint32_t n)
+{
+    uint32_t root = 0, bit = 1u << 30;
+    while (bit > n)
+        bit >>= 2;
+    while (bit != 0) {
+        if (n >= root + bit) {
+            n -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return root;
+}
+
+F3D_HOT_CODE F3D_ARM_CODE static uint32_t isqrt64(uint64_t n)
 {
     uint64_t root = 0, bit = (uint64_t)1 << 62;
     while (bit > n)
@@ -52,25 +69,32 @@ static uint32_t isqrt64(uint64_t n)
 }
 
 // Scale a row to unit length. Returns 0 when it is too short to normalise.
-static int normalize_row(fx32 *r)
+F3D_HOT_CODE F3D_ARM_CODE static int normalize_row(fx32 *r)
 {
-    int64_t sq = (int64_t)r[0] * r[0] + (int64_t)r[1] * r[1] + (int64_t)r[2] * r[2];
-    uint32_t len = isqrt64((uint64_t)sq);
+    uint64_t sq = (uint64_t)((int64_t)r[0] * r[0] + (int64_t)r[1] * r[1] + (int64_t)r[2] * r[2]);
+    uint32_t len = sq <= 0xFFFFFFFFull ? isqrt32((uint32_t)sq) : isqrt64(sq);
     if (len == 0)
         return 0;
-    for (int i = 0; i < 3; i++)
-        r[i] = (fx32)(((int64_t)r[i] * FX_ONE) / (int64_t)len);
+    if (len <= 0x7FFFFFFFu && (uint32_t)(r[0] + 0x7FFFF) <= 0xFFFFEu &&
+        (uint32_t)(r[1] + 0x7FFFF) <= 0xFFFFEu && (uint32_t)(r[2] + 0x7FFFF) <= 0xFFFFEu) {
+        int32_t slen = (int32_t)len;
+        for (int i = 0; i < 3; i++)
+            r[i] = (fx32)((r[i] * FX_ONE) / slen);
+    } else {
+        for (int i = 0; i < 3; i++)
+            r[i] = (fx32)(((int64_t)r[i] * FX_ONE) / (int64_t)len);
+    }
     return 1;
 }
 
-static void cross_row(fx32 *out, const fx32 *a, const fx32 *b)
+F3D_HOT_CODE F3D_ARM_CODE static void cross_row(fx32 *out, const fx32 *a, const fx32 *b)
 {
     out[0] = (fx32)(((int64_t)a[1] * b[2] - (int64_t)a[2] * b[1]) >> FX_SHIFT);
     out[1] = (fx32)(((int64_t)a[2] * b[0] - (int64_t)a[0] * b[2]) >> FX_SHIFT);
     out[2] = (fx32)(((int64_t)a[0] * b[1] - (int64_t)a[1] * b[0]) >> FX_SHIFT);
 }
 
-void f3d_basis_orthonormalize(f3d_basis *b)
+F3D_HOT_CODE F3D_ARM_CODE void f3d_basis_orthonormalize(f3d_basis *b)
 {
     fx32 *x = &b->m[0], *y = &b->m[3], *z = &b->m[6];
     if (!normalize_row(z)) {
@@ -87,7 +111,8 @@ void f3d_basis_orthonormalize(f3d_basis *b)
     normalize_row(y);
 }
 
-void f3d_basis_lerp(f3d_basis *out, const f3d_basis *a, const f3d_basis *b, fx32 t)
+F3D_HOT_CODE F3D_ARM_CODE void f3d_basis_lerp(f3d_basis *out, const f3d_basis *a, const f3d_basis *b,
+                                            fx32 t)
 {
     for (int i = 0; i < 9; i++)
         out->m[i] = a->m[i] + (fx32)(((int64_t)(b->m[i] - a->m[i]) * t) >> FX_SHIFT);
@@ -126,7 +151,8 @@ f3d_vec3 f3d_space_relative(const f3d_ipos *obj, const f3d_ipos *origin, int shi
     return (f3d_vec3){ d[0], d[1], d[2] };
 }
 
-void f3d_mat43_from_basis(fx32 out[12], const f3d_basis *b, f3d_vec3 translation)
+F3D_HOT_CODE F3D_ARM_CODE void f3d_mat43_from_basis(fx32 out[12], const f3d_basis *b,
+                                                  f3d_vec3 translation)
 {
     for (int i = 0; i < 9; i++)
         out[i] = b->m[i];
