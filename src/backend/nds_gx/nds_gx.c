@@ -102,6 +102,7 @@ static struct {
     fx32 projection[16];    // last projection set, restored by end_screen
     fx32 view[12];
     f3d_frustum frustum;    // of that projection
+    bool matrix_pushed;
     f3d_frame_stats stats;
 } gx;
 
@@ -109,6 +110,21 @@ static inline void gx_wait_idle(void)
 {
     while (REG_F3D_GXSTAT & GXSTAT_BUSY)
         ;
+}
+
+static inline void gx_wait_dma(void)
+{
+    while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
+        ;
+}
+
+static inline void gx_flush_pending(void)
+{
+    gx_wait_dma();
+    if (gx.matrix_pushed) {
+        GX_CMD(GXCMD_MTX_POP) = 1;
+        gx.matrix_pushed = false;
+    }
 }
 
 static void copy16(volatile uint16_t *dst, const uint8_t *src, uint32_t bytes)
@@ -294,6 +310,7 @@ void f3d_backend_configure(const f3d_render_config *config)
 
 void f3d_backend_set_viewport(int x, int y, int width, int height)
 {
+    gx_flush_pending();
     // The hardware origin is bottom left: flip y around the 192 line screen.
     uint32_t x1 = (uint32_t)x & 0xFF, x2 = (uint32_t)(x + width - 1) & 0xFF;
     uint32_t y1 = (uint32_t)(191 - (y + height - 1)) & 0xFF, y2 = (uint32_t)(191 - y) & 0xFF;
@@ -311,6 +328,7 @@ ITCM_CODE static void load_projection(const fx32 projection[16])
 
 void f3d_backend_set_projection(const fx32 projection[16])
 {
+    gx_flush_pending();
     memcpy(gx.projection, projection, sizeof(gx.projection));
     f3d_frustum_from_projection(&gx.frustum, projection);
     load_projection(projection);
@@ -319,6 +337,7 @@ void f3d_backend_set_projection(const fx32 projection[16])
 ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
 {
     gx.stats = (f3d_frame_stats){ 0 };
+    gx.matrix_pushed = false;
     memcpy(gx.projection, projection, sizeof(gx.projection));
     f3d_frustum_from_projection(&gx.frustum, projection);
     memcpy(gx.view, view, sizeof(gx.view));
@@ -360,16 +379,20 @@ ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
         return;
     }
 
+    gx_flush_pending();
     if (model != NULL) {
         GX_CMD(GXCMD_MTX_PUSH) = 0;
         for (int i = 0; i < 12; i++)
             GX_CMD(GXCMD_MTX_MULT_4x3) = (uint32_t)model[i];
+        gx.matrix_pushed = true;
     }
 
     const f3dm_part *part = &gx.parts[m->first_part];
     for (int i = 0; i < m->part_count; i++, part++) {
         const f3dm_material *mat = &gx.materials[part->material];
         int slot = texture != NULL ? *texture : mat->texture;
+        // Wait for any previous part's DMA3 before writing GXFIFO registers.
+        gx_wait_dma();
         GX_CMD(GXCMD_DIF_AMB) = mat->dif_amb;
         GX_CMD(GXCMD_SPE_EMI) = mat->spe_emi;
         GX_CMD(GXCMD_POLYGON_ATTR) = mat->polygon_attr;
@@ -382,19 +405,12 @@ ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
 
         // Hand the baked list to DMA 3. It feeds the FIFO in bursts whenever
         // the FIFO drops below half full, and the bit clears when it is done.
-        while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
-            ;
         REG_F3D_DMA3SAD = (uint32_t)(gx.lists + part->list);
         REG_F3D_DMA3DAD = REG_F3D_GXFIFO_ADDR;
         REG_F3D_DMA3CNT = F3D_DMA_ENABLE | F3D_DMA_START_GXFIFO | F3D_DMA_32BIT |
                           F3D_DMA_DST_FIXED | part->words;
-        while (REG_F3D_DMA3CNT & F3D_DMA_ENABLE)
-            ;
         gx.stats.dl_words += part->words;
     }
-
-    if (model != NULL)
-        GX_CMD(GXCMD_MTX_POP) = 1;
 
     gx.stats.meshes++;
     gx.stats.polys += m->polys;
@@ -431,6 +447,7 @@ static inline uint32_t screen_vtx_xy(int x, int y)
 
 void f3d_backend_begin_screen(fx32 w)
 {
+    gx_flush_pending();
     if (w < FX_ONE)
         w = FX_ONE;
     if (w > SCREEN_W_MAX)
@@ -493,6 +510,7 @@ void f3d_backend_end_screen(void)
 
 ITCM_CODE void f3d_backend_end_frame(void)
 {
+    gx_flush_pending();
     // Let the geometry engine drain so the RAM counters are final.
     gx_wait_idle();
     uint32_t count = REG_F3D_RAM_COUNT;
