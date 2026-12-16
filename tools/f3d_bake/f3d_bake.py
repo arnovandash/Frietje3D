@@ -102,7 +102,10 @@ POLY_BACK = 1 << 6
 POLY_FRONT = 1 << 7
 POLY_ALPHA_OPAQUE = 31 << 16
 
+GX_TEXFMT_PAL4 = 2
 GX_TEXFMT_PAL16 = 3
+GX_TEXFMT_PAL256 = 4
+GX_TEXFMT_COMP4X4 = 5
 
 # Hardware ceilings from DESIGN.md.
 MAX_POLYS = 2048
@@ -388,20 +391,74 @@ def gx_size_code(pixels):
     return code
 
 
-def build_f3dt(texels, palette, width, height, fmt):
+def _rgb15_tuple(c):
+    return (c & 31, (c >> 5) & 31, (c >> 10) & 31)
+
+
+def encode_tex4x4(rgb15_pixels, width, height):
+    """Encode a BGR555 image (row-major) as DS 4x4 compressed texels, index, and palette."""
+    if width % 4 != 0 or height % 4 != 0:
+        raise ValueError(f"4x4 texture dimensions must be multiples of 4, got {width}x{height}")
+    if len(rgb15_pixels) != width * height:
+        raise ValueError("pixel count does not match width * height")
+
+    texels = bytearray()
+    idx_bytes = bytearray()
+    palette = []
+    pair_map = {}
+
+    for by in range(0, height, 4):
+        for bx in range(0, width, 4):
+            block = [rgb15_pixels[(by + y) * width + (bx + x)] for y in range(4) for x in range(4)]
+            tuples = [_rgb15_tuple(c) for c in block]
+            c0_t = tuple(min(t[k] for t in tuples) for k in range(3))
+            c1_t = tuple(max(t[k] for t in tuples) for k in range(3))
+            c0 = rgb15(*c0_t)
+            c1 = rgb15(*c1_t)
+
+            pair = (c0, c1)
+            pair_idx = pair_map.get(pair)
+            if pair_idx is None:
+                pair_idx = len(palette) // 2
+                pair_map[pair] = pair_idx
+                palette.extend((c0, c1))
+
+            c2_t = tuple((5 * c0_t[k] + 3 * c1_t[k]) // 8 for k in range(3))
+            c3_t = tuple((3 * c0_t[k] + 5 * c1_t[k]) // 8 for k in range(3))
+            choices = (c0_t, c1_t, c2_t, c3_t)
+
+            word = 0
+            for i, pt in enumerate(tuples):
+                best_k = 0
+                best_d = 1 << 30
+                for k, ct in enumerate(choices):
+                    d = (pt[0] - ct[0]) ** 2 + (pt[1] - ct[1]) ** 2 + (pt[2] - ct[2]) ** 2
+                    if d < best_d:
+                        best_d = d
+                        best_k = k
+                word |= best_k << (2 * i)
+
+            texels += struct.pack("<I", word)
+            idx_bytes += struct.pack("<H", (3 << 14) | pair_idx)
+
+    return bytes(texels), bytes(idx_bytes), palette
+
+
+def build_f3dt(texels, palette, width, height, fmt, idx=b""):
     header_size = 32
     tex = texels + b"\0" * (-len(texels) % 4)
+    idx_padded = idx + b"\0" * (-len(idx) % 4) if fmt == GX_TEXFMT_COMP4X4 else b""
     pal = struct.pack(f"<{len(palette)}H", *palette)
     pal += b"\0" * (-len(pal) % 4)
     tex_offset = header_size
-    pal_offset = tex_offset + len(tex)
+    pal_offset = tex_offset + len(tex) + len(idx_padded)
     file_size = pal_offset + len(pal)
     header = struct.pack("<4sHBBHHIIIHBBI", b"F3DT", F3DT_VERSION, fmt, 0,
                          width, height, tex_offset, len(texels), pal_offset,
                          len(palette), gx_size_code(width), gx_size_code(height),
                          file_size)
     assert len(header) == header_size
-    return header + tex + pal
+    return header + tex + idx_padded + pal
 
 
 def build_sin_lut():

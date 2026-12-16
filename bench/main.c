@@ -204,6 +204,7 @@ static const struct {
     { "polygon limits", test_limits },
     { "fill rate", test_fill },
     { "clipped colours", test_colour },
+    { "textures", test_textures },
     { "SD card", test_card },
     { "Slot-2 memory", test_slot2 },
 };

@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "f3d_frustum.h"
 #include "f3d_space.h"
+#include "f3d_vram_alloc.h"
 
 static int failures;
 
@@ -295,6 +296,37 @@ int main(void)
             }
             CHECK(sqrt(d2) <= grown);
         }
+    }
+
+    // VRAM block allocator: alignment, split, coalescing, exhaustion, reuse
+    {
+        f3d_vram_pool vp;
+        f3d_vram_pool_init(&vp, 0x1000, 1024);
+        CHECK(f3d_vram_pool_used(&vp) == 0);
+        CHECK(f3d_vram_pool_free_bytes(&vp) == 1024);
+
+        uint32_t a = 0, b = 0, c = 0, d = 0;
+        CHECK(f3d_vram_pool_alloc(&vp, 128, 16, &a) && a == 0x1000);
+        CHECK(f3d_vram_pool_alloc(&vp, 200, 64, &b) && b == 0x1080); // 128 -> 0x1080 already 64B aligned
+        CHECK(f3d_vram_pool_alloc(&vp, 100, 256, &c) && c == 0x1200); // pads 0x1148..0x1200
+        CHECK(f3d_vram_pool_used(&vp) == 428);
+
+        // Allocate inside the alignment pad left before c
+        CHECK(f3d_vram_pool_alloc(&vp, 64, 16, &d) && d == 0x1150);
+        // Free b then d -> left+right coalesce with pad, then free c -> full tail merge
+        CHECK(f3d_vram_pool_free(&vp, b, 200));
+        CHECK(f3d_vram_pool_free(&vp, d, 64));
+        CHECK(f3d_vram_pool_free(&vp, c, 100));
+        CHECK(f3d_vram_pool_free(&vp, a, 128));
+        CHECK(f3d_vram_pool_used(&vp) == 0);
+        CHECK(vp.span_count == 1 && vp.free_spans[0].offset == 0x1000 && vp.free_spans[0].size == 1024);
+
+        // Exhaustion and invalid frees
+        CHECK(f3d_vram_pool_alloc(&vp, 1024, 8, &a) && a == 0x1000);
+        CHECK(!f3d_vram_pool_alloc(&vp, 8, 8, &b));
+        CHECK(!f3d_vram_pool_free(&vp, 0x0FF0, 16));
+        CHECK(f3d_vram_pool_free(&vp, 0x1000, 1024));
+        CHECK(!f3d_vram_pool_free(&vp, 0x1000, 16)); // double free
     }
 
     printf(failures ? "core tests: %d FAILED\n" : "core tests: OK\n", failures);

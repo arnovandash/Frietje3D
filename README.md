@@ -32,7 +32,9 @@ The result is `frietje3d.nds`. The core is compiled as strict `-std=c11`. The ba
 
 ## Render config and screen space
 
-`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0), the W buffer, and `skip_hw_counts` (lets `end_frame` return without waiting for the geometry engine). `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16.
+`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0), the W buffer, and `skip_hw_counts` (lets `end_frame` return without waiting for the geometry engine). `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view.
+
+Texture slots: up to 64. `f3d_backend_set_vram_banks` selects texture banks (A–D, default A; B holds 4×4 palette indices) and palette banks (E–G, default E). Supports 4/16/256-colour and 4×4 compressed (`format 5`) `.f3dt` textures, `f3d_backend_free_texture`, and a scanline-safe (`VCOUNT` 192–205) resumable upload queue (`f3d_backend_queue_texture`, `f3d_backend_service_uploads`, `f3d_backend_texture_ready`, `f3d_backend_tex_stats`) that renders pending slots with a flat placeholder colour.
 
 ## Meshes, materials and culling
 

@@ -37,6 +37,23 @@ typedef struct {
     uint32_t lines_late;    // a line was not drawn in time. Real hardware only
 } f3d_gx_errors;
 
+// VRAM bank bitmasks for f3d_backend_set_vram_banks().
+#define F3D_VRAM_A (1u << 0)
+#define F3D_VRAM_B (1u << 1)
+#define F3D_VRAM_C (1u << 2)
+#define F3D_VRAM_D (1u << 3)
+#define F3D_VRAM_E (1u << 0)
+#define F3D_VRAM_F (1u << 1)
+#define F3D_VRAM_G (1u << 2)
+
+typedef struct {
+    uint32_t pending;       // textures queued and not yet finished
+    uint32_t completed;     // queued textures that have finished uploading
+    uint32_t late_uploads;  // service_uploads calls made outside the safe scanline window
+    uint32_t tex_vram_used; // bytes currently allocated across enabled texture banks
+    uint32_t pal_vram_used; // bytes currently allocated across enabled palette banks
+} f3d_tex_stats;
+
 typedef struct {
     uint16_t clear_color;   // BGR555
     bool clear_transparent; // clear alpha 0, so 2D layers behind BG0 show
@@ -51,6 +68,29 @@ void f3d_backend_init(void);
 // Upload a baked .f3dt texture and its palette to video memory.
 // Returns a texture slot (>= 0), or -1 if the data is invalid or does not fit.
 int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
+
+// Configure which VRAM banks the texture manager may use (defaults after init:
+// F3D_VRAM_A for textures, F3D_VRAM_E for palettes). Resets texture pools.
+void f3d_backend_set_vram_banks(uint8_t tex_banks, uint8_t pal_banks);
+
+// Release a texture slot and return its VRAM blocks to the pools.
+void f3d_backend_free_texture(int slot);
+
+// Reserve a texture slot and VRAM blocks for `f3dt` and queue its data for
+// incremental scanline-safe upload. While pending, meshes using this slot draw
+// untextured with `placeholder_color` (BGR555). `f3dt` must stay valid until
+// f3d_backend_texture_ready(slot) returns true. Returns slot >= 0, or -1.
+int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t placeholder_color);
+
+// True if `slot` is loaded and ready for textured rendering.
+bool f3d_backend_texture_ready(int slot);
+
+// Copy up to `max_bytes` (0 = no byte cap, window-limited only) of pending
+// texture uploads while VCOUNT is in the safe window [192, 206).
+// Returns bytes copied in this call.
+uint32_t f3d_backend_service_uploads(uint32_t max_bytes);
+
+f3d_tex_stats f3d_backend_tex_stats(void);
 
 // Register a baked .f3dm mesh pack. The mesh, part and material tables go
 // into `perm`, the display lists are copied into `staging`, ready for DMA.

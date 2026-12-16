@@ -35,11 +35,37 @@ def sphere(rings, sides, colour):
     return mesh
 
 
+def tex_quad():
+    mesh = f3d.Mesh()
+    dl = mesh.part(f3d.Material.unlit(f3d.rgb15(31, 31, 31),
+                                      f3d.POLY_FRONT | f3d.POLY_BACK | f3d.POLY_ALPHA_OPAQUE))
+    dl.begin_quads()
+    corners = ((-1.5, -1.5, 0, 128), (1.5, -1.5, 128, 128),
+               (1.5, 1.5, 128, 0), (-1.5, 1.5, 0, 0))
+    for x, y, s, t in corners:
+        dl.texcoord(s, t)
+        dl.vertex(x, y, -2.0)
+    dl.quad_done()
+    return mesh
+
+
+def build_tex4x4():
+    w, h = 128, 128
+    green = f3d.rgb15(2, 30, 4)
+    cyan = f3d.rgb15(4, 24, 30)
+    px = [green if (((x // 16) + (y // 16)) & 1) == 0 else cyan
+          for y in range(h) for x in range(w)]
+    tex, idx, pal = f3d.encode_tex4x4(px, w, h)
+    return f3d.build_f3dt(tex, pal, w, h, f3d.GX_TEXFMT_COMP4X4, idx=idx)
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
-    meshes = [sphere(4, 6, (28, 12, 6)), sphere(8, 12, (8, 26, 10)), sphere(12, 20, (8, 14, 30))]
+    meshes = [sphere(4, 6, (28, 12, 6)), sphere(8, 12, (8, 26, 10)),
+              sphere(12, 20, (8, 14, 30)), tex_quad()]
     f3d.write_if_changed(os.path.join(out, "spheres.f3dm"), f3d.build_f3dm(meshes))
+    f3d.write_if_changed(os.path.join(out, "tex4x4.f3dt"), build_tex4x4())
 
 
 if __name__ == "__main__":

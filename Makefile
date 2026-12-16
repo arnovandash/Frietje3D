@@ -129,7 +129,7 @@ BENCH_ELF   := $(BUILD)/$(NAME)-bench.elf
 BENCH_ID    ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 BENCH_STAMP := $(BUILD)/.bench_baked
 BENCH_SRC   := $(wildcard bench/*.c)
-BENCH_ASSET := $(ASSETDIR)/spheres_f3dm.c $(ASSETDIR)/checker_f3dt.c
+BENCH_ASSET := $(ASSETDIR)/spheres_f3dm.c $(ASSETDIR)/checker_f3dt.c $(ASSETDIR)/tex4x4_f3dt.c
 BENCH_OBJS  := $(filter-out $(OBJDIR)/src/app/%,$(SOURCES:%.c=$(OBJDIR)/%.o)) \
                $(BENCH_SRC:%.c=$(OBJDIR)/%.o) $(BENCH_ASSET:$(ASSETDIR)/%.c=$(OBJDIR)/assets/%.o)
 
@@ -142,9 +142,13 @@ $(BENCH_STAMP): bench/bake_bench.py $(BAKER)
 	@$(PYTHON) $< $(ASSETDIR)
 	@touch $@
 
-$(ASSETDIR)/spheres.f3dm: $(BENCH_STAMP)
+$(ASSETDIR)/spheres.f3dm $(ASSETDIR)/tex4x4.f3dt: $(BENCH_STAMP)
 
 $(ASSETDIR)/spheres_f3dm.c: $(ASSETDIR)/spheres.f3dm | check-toolchain
+	@echo "  BIN2C   $<"
+	@$(BIN2C) $< $(ASSETDIR)
+
+$(ASSETDIR)/tex4x4_f3dt.c: $(ASSETDIR)/tex4x4.f3dt | check-toolchain
 	@echo "  BIN2C   $<"
 	@$(BIN2C) $< $(ASSETDIR)
 

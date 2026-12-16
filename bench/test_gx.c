@@ -7,7 +7,9 @@
 #include "f3d_frustum.h"
 #include "f3d_space.h"
 
+#include "checker_f3dt.h"
 #include "spheres_f3dm.h"
+#include "tex4x4_f3dt.h"
 
 #define ATTR(alpha, id) (0xC0u | 1u << 13 | (uint32_t)(alpha) << 16 | (uint32_t)(id) << 24)
 #define CHECKER_TEXIMAGE (3u << 26 | 2u << 20 | 2u << 23 | 3u << 16) // slot 0, repeating
@@ -586,4 +588,123 @@ void test_colour(void)
     REG_F3D_DISP3DCNT = control;
     summary("Clipped white: %s%s", bad_white ? "turns red" : "correct",
             bad_white ? (bad_safe ? ", fix fails" : ", fix works") : "");
+}
+
+// ---------------------------------------------------------------- textures
+
+static void capture_quad(int slot)
+{
+    vramSetBankD(VRAM_D_LCD);
+    begin();
+    f3d_backend_draw_mesh_textured(3, slot, NULL);
+    f3d_backend_end_frame();
+    wait_vblanks(2);
+    REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_SRC_A(DCAP_SRC_A_3DONLY) |
+                     DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_BANK(DCAP_BANK_VRAM_D) | DCAP_A(16);
+    uint32_t t = now();
+    while ((REG_DISPCAPCNT & DCAP_ENABLE) && now() - t < BUS_HZ / 4)
+        ;
+}
+
+void test_textures(void)
+{
+    uint16_t control = REG_F3D_DISP3DCNT & 0x0FFF;
+    REG_F3D_DISP3DCNT = control & ~D3D_ANTIALIAS;
+
+    // 1. Queue 4x4 texture with red placeholder and verify placeholder renders.
+    f3d_backend_set_vram_banks(F3D_VRAM_A | F3D_VRAM_B | F3D_VRAM_C, F3D_VRAM_E | F3D_VRAM_F);
+    int slot = f3d_backend_queue_texture(tex4x4_f3dt, tex4x4_f3dt_size, RGB15(31, 0, 0));
+    bool queued_ok = slot >= 0 && !f3d_backend_texture_ready(slot) &&
+                     f3d_backend_tex_stats().pending == 1;
+
+    capture_quad(slot);
+    int ph_drawn = 0, ph_wrong = 0;
+    for (int y = 64; y < 128; y++) {
+        for (int x = 96; x < 160; x++) {
+            uint16_t p = VRAM_D[y * 256 + x];
+            if (!(p & 0x8000))
+                continue;
+            ph_drawn++;
+            int r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+            if (r < 28 || g > 2 || b > 2)
+                ph_wrong++;
+        }
+    }
+    if (!queued_ok || ph_drawn == 0)
+        put_text("tex.placeholder", "fail");
+    else if (ph_wrong > 0)
+        put_int("tex.placeholder", ph_wrong, "wrong");
+    else
+        put_text("tex.placeholder", "ok");
+
+    // 2. Calling service_uploads outside [192, 206) must do 0 bytes and count late.
+    while (REG_F3D_VCOUNT < 40 || REG_F3D_VCOUNT >= 160)
+        ;
+    uint32_t early_bytes = f3d_backend_service_uploads(0);
+    uint32_t late_before = f3d_backend_tex_stats().late_uploads;
+    put_text("tex.window", (early_bytes == 0 && late_before == 1) ? "ok" : "fail");
+
+    // 3. Resumable upload across VBlanks (1024 B cap per VBlank).
+    int vbl = 0;
+    while (!f3d_backend_texture_ready(slot) && vbl < 40) {
+        swiWaitForVBlank();
+        f3d_backend_service_uploads(1024);
+        vbl++;
+    }
+    f3d_tex_stats st = f3d_backend_tex_stats();
+    bool queue_ok = f3d_backend_texture_ready(slot) && vbl >= 2 && st.pending == 0 &&
+                    st.completed == 1 && st.late_uploads == 1;
+    put_text("tex.queue", queue_ok ? "ok" : "fail");
+    put_int("tex.queue.vbl", vbl, "vbl");
+
+    // 4. Render with the uploaded 4x4 texture: green/cyan texels, no red left.
+    capture_quad(slot);
+    int tx_drawn = 0, tx_good = 0, tx_red = 0;
+    for (int y = 64; y < 128; y++) {
+        for (int x = 96; x < 160; x++) {
+            uint16_t p = VRAM_D[y * 256 + x];
+            if (!(p & 0x8000))
+                continue;
+            tx_drawn++;
+            int r = p & 31, g = (p >> 5) & 31;
+            if (g >= 20 && r <= 6)
+                tx_good++;
+            if (r >= 24 && g <= 4)
+                tx_red++;
+        }
+    }
+    put_text("tex.4x4.draw", (tx_drawn > 0 && tx_good == tx_drawn && tx_red == 0) ? "ok" : "fail");
+
+    // 5. Multi-bank spill (>128 KB across A+C+B, paletted in D) + free_texture.
+    f3d_backend_set_vram_banks(F3D_VRAM_A | F3D_VRAM_B | F3D_VRAM_C | F3D_VRAM_D,
+                               F3D_VRAM_E | F3D_VRAM_F | F3D_VRAM_G);
+    int slots[36];
+    int loaded = 0;
+    for (int i = 0; i < 35; i++) {
+        slots[i] = f3d_backend_load_texture(tex4x4_f3dt, tex4x4_f3dt_size);
+        if (slots[i] >= 0)
+            loaded++;
+    }
+    slots[35] = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    if (slots[35] >= 0)
+        loaded++;
+    uint32_t peak_tex = f3d_backend_tex_stats().tex_vram_used;
+    for (int i = 0; i < 36; i++)
+        f3d_backend_free_texture(slots[i]);
+    f3d_tex_stats after_free = f3d_backend_tex_stats();
+    put_text("tex.multibank", (loaded == 36 && peak_tex > 128u * 1024u) ? "ok" : "fail");
+    put_text("tex.free",
+             (after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0) ? "ok" : "fail");
+
+    // Restore default banks and checker texture.
+    f3d_backend_set_vram_banks(F3D_VRAM_A, F3D_VRAM_E);
+    f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    REG_F3D_DISP3DCNT = control;
+
+    bool all_ok = queued_ok && ph_drawn > 0 && ph_wrong == 0 && early_bytes == 0 &&
+                  late_before == 1 && queue_ok && tx_drawn > 0 && tx_good == tx_drawn &&
+                  tx_red == 0 && loaded == 36 && peak_tex > 128u * 1024u &&
+                  after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0;
+    summary("Textures: %s (%d vbl, %lu KB)", all_ok ? "ok" : "FAIL", vbl,
+            (unsigned long)(peak_tex / 1024u));
 }
