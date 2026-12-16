@@ -11,7 +11,7 @@ void f3d_camera_orbit(f3d_orbit_camera *cam, int32_t dyaw, int32_t dpitch)
     cam->yaw = (f3d_angle)(cam->yaw + dyaw);
 }
 
-F3D_HOT_CODE void f3d_camera_view_matrix(const f3d_orbit_camera *cam, fx32 out[12])
+F3D_HOT_CODE F3D_ARM_CODE void f3d_camera_view_matrix(const f3d_orbit_camera *cam, fx32 out[12])
 {
     fx32 sy = fx_sin(cam->yaw), cy = fx_cos(cam->yaw);
     fx32 sp = fx_sin((f3d_angle)cam->pitch), cp = fx_cos((f3d_angle)cam->pitch);
@@ -53,8 +53,8 @@ void f3d_perspective(f3d_angle fovy, fx32 aspect, fx32 z_near, fx32 z_far, fx32 
     out[14] = fx_div(2 * fx_mul(z_far, z_near), depth);
 }
 
-F3D_HOT_CODE void f3d_mat43_rotate_xy(fx32 out[12], f3d_angle ax, f3d_angle ay,
-                                      f3d_vec3 translation)
+F3D_HOT_CODE F3D_ARM_CODE void f3d_mat43_rotate_xy(fx32 out[12], f3d_angle ax, f3d_angle ay,
+                                                   f3d_vec3 translation)
 {
     fx32 s1 = fx_sin(ax), c1 = fx_cos(ax);
     fx32 s2 = fx_sin(ay), c2 = fx_cos(ay);

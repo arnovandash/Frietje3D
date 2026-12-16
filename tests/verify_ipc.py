@@ -37,12 +37,13 @@ DEFAULT_SOCKET = os.environ.get("SIM_IPC_SOCKET", "/tmp/sim_ipc.sock")
 
 # Mirrors src/core/telemetry.h (all fields are 32-bit little-endian words).
 TELEMETRY_MAGIC = b"F3TL"
-TELEMETRY_VERSION = 1
+TELEMETRY_VERSION = 2
 TELEMETRY_FIELDS = (
     "magic", "version", "frame", "vblanks", "yaw", "pitch", "cube_angle",
     "polys_submitted", "verts_submitted", "gx_polys", "gx_verts", "dl_words",
     "perm_used", "perm_capacity", "staging_used", "staging_capacity",
     "frame_peak", "frame_capacity", "arena_overflows", "keys", "overruns",
+    "polys_dropped", "lines_late",
 )
 TELEMETRY_SIZE = 4 * len(TELEMETRY_FIELDS)
 TELEMETRY_SYMBOL = "f3d_telemetry"
@@ -350,6 +351,7 @@ def run(args, ipc, report):
                  f"staging {t0['staging_used']}/{t0['staging_capacity']}, "
                  f"frame {t0['frame_peak']}/{t0['frame_capacity']} bytes")
     report.check(t0["arena_overflows"] == 0, "no arena overflows")
+    report.check(t0["polys_dropped"] == 0, "no dropped polygons")
 
     print(f"[3] hold '{args.button}' for {args.move_frames} frames")
     ipc.call("input", "--buttons", args.button)

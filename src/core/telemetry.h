@@ -7,7 +7,7 @@
 #include "f3d_types.h"
 
 #define F3D_TELEMETRY_MAGIC 0x4C543346u // "F3TL" in memory order
-#define F3D_TELEMETRY_VERSION 1u
+#define F3D_TELEMETRY_VERSION 2u
 
 typedef struct {
     uint32_t magic;
@@ -31,6 +31,8 @@ typedef struct {
     uint32_t arena_overflows;
     uint32_t keys;             // buttons held this tick (libnds KEY_* bits)
     uint32_t overruns;         // ticks that missed their 2-VBlank slot
+    uint32_t polys_dropped;    // frames with full polygon or vertex memory
+    uint32_t lines_late;       // frames with an unfinished line (real DS only)
 } f3d_telemetry_block;
 
 extern f3d_telemetry_block f3d_telemetry;

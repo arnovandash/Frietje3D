@@ -29,10 +29,20 @@ typedef struct {
     uint32_t hw_verts;
 } f3d_frame_stats;
 
+// Frames in which a scene was too heavy for the hardware, since start-up. The
+// hardware reports a frame's trouble while or after it is shown, and
+// begin_frame collects it, so a count goes up one or two frames later.
+typedef struct {
+    uint32_t polys_dropped; // polygon or vertex memory was full
+    uint32_t lines_late;    // a line was not drawn in time. Real hardware only
+} f3d_gx_errors;
+
 typedef struct {
     uint16_t clear_color;   // BGR555
     bool clear_transparent; // clear alpha 0, so 2D layers behind BG0 show
     bool w_buffer;          // depth from W instead of Z (swap-buffers bit 1)
+    bool skip_hw_counts;    // end_frame does not wait for the geometry engine, and
+                            // hw_polys and hw_verts stay 0
 } f3d_render_config;
 
 // Bring up the 3D pipeline: power, display mode, depth buffer, viewport.
@@ -98,5 +108,6 @@ void f3d_backend_screen_line(int x0, int y0, int x1, int y1, uint16_t color); //
 void f3d_backend_end_screen(void);
 
 const f3d_frame_stats *f3d_backend_stats(void);
+f3d_gx_errors f3d_backend_errors(void);
 
 #endif // F3D_BACKEND_H

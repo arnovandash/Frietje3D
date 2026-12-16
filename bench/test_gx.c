@@ -199,6 +199,7 @@ ITCM_CODE static scene_time draw_scene(int mesh, int count, bool overlap, bool b
 {
     scene_time r = { 0 };
     gx_errors();
+    f3d_gx_errors before = f3d_backend_errors(); // begin_frame clears the flags
     for (int frame = 0; frame < SCENE_FRAMES; frame++) {
         uint32_t t = now();
         begin();
@@ -222,6 +223,11 @@ ITCM_CODE static scene_time draw_scene(int mesh, int count, bool overlap, bool b
     }
     wait_vblanks(1);
     r.errors = gx_errors();
+    f3d_gx_errors after = f3d_backend_errors();
+    if (after.polys_dropped != before.polys_dropped)
+        r.errors |= GX_OVERFLOW;
+    if (after.lines_late != before.lines_late)
+        r.errors |= GX_UNDERFLOW;
     return r;
 }
 

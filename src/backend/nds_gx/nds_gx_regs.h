@@ -20,6 +20,9 @@
 #define REG_F3D_DMA3DAD GX_REG32(0x040000D8)
 #define REG_F3D_DMA3CNT GX_REG32(0x040000DC)
 
+// Packed commands: up to four command bytes in a word, then their parameters.
+#define GX_FIFO GX_REG32(REG_F3D_GXFIFO_ADDR)
+
 // Each geometry command also has its own port at 0x04000400 + cmd * 4.
 #define GX_CMD(cmd) GX_REG32(0x04000400u + (cmd) * 4u)
 

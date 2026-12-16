@@ -8,6 +8,7 @@ Measured on 2026-12-16 with engine commit `5d0ef98`, on three Nintendo DS consol
 | `bench_02.txt` | Console 1, 8 MB memory pak |
 | `bench_03.txt` | Console 2, 8 MB memory pak |
 | `bench_04.txt` | Console 3, 8 MB memory pak |
+| `bench_05.txt` | Console 1, 8 MB memory pak — optimisation pass 1 (`opt2`) |
 | `melonds.txt` | Emulator baseline |
 
 Apart from the SD card lines, the four console runs agree closely, so one console is enough for future runs.
@@ -26,6 +27,27 @@ Apart from the SD card lines, the four console runs agree closely, so one consol
 | 64-bit divide | Hardware unit 1.9 us, compiler 9.4 us (20.7 us cold) | 1.8 / 7.9 us | Hardware unit |
 | 32-bit divide | Hardware 1.4 us, compiler 1.5 us (8.0 us cold) | 1.3 / 1.7 us | Hardware unit, mainly for the cold case |
 
+## Optimisation pass 1 (`opt2`, 2026-12-16)
+
+Compared `bench_05.txt` (`opt2`) against `bench_02.txt` (`5d0ef98-dirty`) on Console 1:
+
+| Metric | Before (`bench_02`) | After (`bench_05`) | Change |
+|---|---:|---:|---|
+| `pose.itcm.warm` | 26.11 us | 10.65 us | 2.45× faster |
+| `pose.itcm.coldI` | 32.04 us | 10.65 us | 3.01× faster (matches warm) |
+| `pose.itcm.coldID` | 35.23 us | 13.87 us | 2.54× faster |
+| `cull.itcm.warm` | 8.17 us | 7.39 us | -10 % |
+| `box.sphere` | 7.75 us | 7.24 us | -7 % |
+| `length.itcm.warm` | 3.96 us | 2.80 us | -29 % |
+| `small.wait` (48 small objects) | 2618.91 us | 1609.32 us | -39 % |
+| `small.overlap` (48 small objects) | 2389.37 us | 1357.69 us | -43 % |
+| `small.culled` (48 culled) | 1729.90 us | 847.36 us | -51 % |
+| `medium.culled` | 646.00 us | 340.60 us | -47 % |
+| `large.culled` | 308.67 us | 188.49 us | -39 % |
+| `medium.overlap` / `large.overlap` | 1516.56 / 1383.54 us | 1485.45 / 1354.41 us | -2 % (GX-bound, not CPU-bound) |
+
+All scenes reported `errors: none` and all clipped-colour checks passed (`ok`).
+
 ## Hardware limits
 
 | Limit | Real DS | melonDS |
@@ -33,6 +55,8 @@ Apart from the SD card lines, the four console runs agree closely, so one consol
 | Triangles, triangle strips | 2,047 polygons | 2,048 |
 | Separate quads | 1,536 (6,144 vertex limit) | 1,536 |
 | **Quad strips** | **1,706** (3,626 vertices) | 2,048 |
+
+The 1,706 quad-strip ceiling is explained by the 40 KB (40,960 B) polygon list: 20 B per triangle, 24 B per quad, +4 B per clipped polygon (`40,960 / 24 = 1,706`).
 | **Full-screen layers before a line is late** | **9 are safe, 10 fail**. The line buffer first runs low at 9 | No limit up to 40 |
 
 - The layer limit is the same for flat, textured and blended polygons.

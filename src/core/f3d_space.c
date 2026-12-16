@@ -1,5 +1,7 @@
 #include "f3d_space.h"
 
+#include "f3d_frustum.h" // f3d_isqrt32
+
 void f3d_basis_identity(f3d_basis *b)
 {
     for (int i = 0; i < 9; i++)
@@ -8,7 +10,7 @@ void f3d_basis_identity(f3d_basis *b)
 }
 
 // Replace rows (p, q) with (c*p + s*q, c*q - s*p).
-static void rotate_rows(fx32 *p, fx32 *q, fx32 c, fx32 s)
+F3D_ARM_CODE static void rotate_rows(fx32 *p, fx32 *q, fx32 c, fx32 s)
 {
     for (int i = 0; i < 3; i++) {
         fx32 a = p[i], b = q[i];
@@ -17,7 +19,7 @@ static void rotate_rows(fx32 *p, fx32 *q, fx32 c, fx32 s)
     }
 }
 
-void f3d_basis_rotate(f3d_basis *b, int32_t pitch, int32_t yaw, int32_t roll)
+F3D_ARM_CODE void f3d_basis_rotate(f3d_basis *b, int32_t pitch, int32_t yaw, int32_t roll)
 {
     fx32 *x = &b->m[0], *y = &b->m[3], *z = &b->m[6];
     if (pitch != 0) {
@@ -32,23 +34,6 @@ void f3d_basis_rotate(f3d_basis *b, int32_t pitch, int32_t yaw, int32_t roll)
         f3d_angle a = (f3d_angle)roll;
         rotate_rows(x, y, fx_cos(a), fx_sin(a)); // X' = cX + sY, Y' = cY - sX
     }
-}
-
-F3D_HOT_CODE F3D_ARM_CODE static uint32_t isqrt32(uint32_t n)
-{
-    uint32_t root = 0, bit = 1u << 30;
-    while (bit > n)
-        bit >>= 2;
-    while (bit != 0) {
-        if (n >= root + bit) {
-            n -= root + bit;
-            root = (root >> 1) + bit;
-        } else {
-            root >>= 1;
-        }
-        bit >>= 2;
-    }
-    return root;
 }
 
 F3D_HOT_CODE F3D_ARM_CODE static uint32_t isqrt64(uint64_t n)
@@ -68,11 +53,27 @@ F3D_HOT_CODE F3D_ARM_CODE static uint32_t isqrt64(uint64_t n)
     return (uint32_t)root;
 }
 
+#define UNIT_SQ (1 << 24) // a unit row's sum of squares
+#define NEAR_UNIT (UNIT_SQ / 16)
+
 // Scale a row to unit length. Returns 0 when it is too short to normalise.
 F3D_HOT_CODE F3D_ARM_CODE static int normalize_row(fx32 *r)
 {
     uint64_t sq = (uint64_t)((int64_t)r[0] * r[0] + (int64_t)r[1] * r[1] + (int64_t)r[2] * r[2]);
-    uint32_t len = sq <= 0xFFFFFFFFull ? isqrt32((uint32_t)sq) : isqrt64(sq);
+
+    // Blends of nearby rotations are almost unit length already. With
+    // sq = 1 + e, 1 / sqrt(sq) = 1 - e/2 + 3e^2/8 is right to a third of a unit
+    // for |e| <= 1/16 (rows up to 29 degrees apart), without root or divide.
+    if (sq - (UNIT_SQ - NEAR_UNIT) <= 2 * NEAR_UNIT) {
+        int32_t e = (int32_t)((int64_t)sq - UNIT_SQ);               // 8.24
+        int32_t e5 = e >> 5;                                        // square fits in 32 bits
+        int32_t k = UNIT_SQ - (e >> 1) + (((e5 * e5) >> 14) * 3 >> 3); // 8.24
+        for (int i = 0; i < 3; i++)
+            r[i] = (fx32)(((int64_t)r[i] * k + UNIT_SQ / 2) >> 24);
+        return 1;
+    }
+
+    uint32_t len = sq <= 0xFFFFFFFFull ? f3d_isqrt32((uint32_t)sq) : isqrt64(sq);
     if (len == 0)
         return 0;
     if (len <= 0x7FFFFFFFu && (uint32_t)(r[0] + 0x7FFFF) <= 0xFFFFEu &&
@@ -118,7 +119,7 @@ F3D_HOT_CODE F3D_ARM_CODE void f3d_basis_lerp(f3d_basis *out, const f3d_basis *a
         out->m[i] = a->m[i] + (fx32)(((int64_t)(b->m[i] - a->m[i]) * t) >> FX_SHIFT);
 }
 
-void f3d_camera6_move(f3d_camera6 *c, int32_t right, int32_t up, int32_t forward)
+F3D_ARM_CODE void f3d_camera6_move(f3d_camera6 *c, int32_t right, int32_t up, int32_t forward)
 {
     const fx32 *m = c->basis.m;
     int64_t dx = (int64_t)right * m[0] + (int64_t)up * m[3] - (int64_t)forward * m[6];

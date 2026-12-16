@@ -40,8 +40,17 @@ static inline fx32 fx_mul(fx32 a, fx32 b)
 // Software 64-bit divide. Fine for setup code, keep it out of inner loops.
 fx32 fx_div(fx32 a, fx32 b);
 
+extern const int16_t f3d_sin_lut[F3D_SIN_LUT_SIZE];
+
 // sin/cos from the DTCM lookup table. Result is 20.12 in [-4096, 4096].
-fx32 fx_sin(f3d_angle angle);
-fx32 fx_cos(f3d_angle angle);
+static inline fx32 fx_sin(f3d_angle angle)
+{
+    return f3d_sin_lut[angle >> (16 - F3D_SIN_LUT_BITS)];
+}
+
+static inline fx32 fx_cos(f3d_angle angle)
+{
+    return f3d_sin_lut[(uint16_t)(angle + 0x4000) >> (16 - F3D_SIN_LUT_BITS)];
+}
 
 #endif // F3D_FX32_H

@@ -32,7 +32,7 @@ The result is `frietje3d.nds`. The core is compiled as strict `-std=c11`. The ba
 
 ## Render config and screen space
 
-`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0) and the W buffer. `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16.
+`f3d_backend_configure` sets the clear colour, a transparent clear (alpha 0, polygon ID 0), the W buffer, and `skip_hw_counts` (lets `end_frame` return without waiting for the geometry engine). `f3d_backend_set_viewport` takes top-left pixels. `begin_screen(w)` / `screen_rect` / `screen_line` / `end_screen` draw flat 2D primitives in 256x192 pixels at constant depth `w` (use the W buffer, `w` below 4095.0); `end_screen` restores the last projection and view. Texture slots: up to 16.
 
 ## Meshes, materials and culling
 
@@ -62,7 +62,7 @@ The measurements are in [bench/RESULTS.md](bench/RESULTS.md).
 
 Both flags stay set until a 1 is written to them. To check a frame, read the register and write the same value back, as `gx_errors()` in [bench/main.c](bench/main.c) does. The line check only means something on a real DS.
 
-The engine clears both flags at start-up but does not check them yet. Showing them in the debug display is planned.
+`f3d_backend_errors()` reads and clears both flags each frame, counting frames with dropped polygons and late lines. The benchmark app displays them as `poly full` and `line late` in the HUD and reports them in telemetry v2 (`polys_dropped`, `lines_late`).
 
 ## Controls
 

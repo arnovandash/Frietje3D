@@ -148,7 +148,7 @@ $(ASSETDIR)/spheres_f3dm.c: $(ASSETDIR)/spheres.f3dm | check-toolchain
 	@echo "  BIN2C   $<"
 	@$(BIN2C) $< $(ASSETDIR)
 
-$(BENCH_OBJS): | check-toolchain $(BENCH_ASSET) $(BAKED_GEN)
+$(BENCH_SRC:%.c=$(OBJDIR)/%.o): | check-toolchain $(BENCH_ASSET) $(BAKED_GEN)
 
 $(OBJDIR)/bench/%.o: bench/%.c
 	@echo "  CC      $<"

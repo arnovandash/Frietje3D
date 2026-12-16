@@ -14,12 +14,18 @@
 
 typedef struct {
     fx32 n[3], d; // inside when n . p + d >= 0, p in view space
-    fx32 len;     // |n| rounded up, 0 until a test needs it
+    fx32 len;     // |n| rounded up, filled in by the first test
 } f3d_plane;
 
 typedef struct {
     f3d_plane plane[6]; // left, right, bottom, top, near, far
+    bool simple;        // plain perspective, also off-centre or scaled: shorter test
+    bool has_lengths;
 } f3d_frustum;
+
+// Integer square root, rounded down. Does not use the hardware unit, so it is
+// safe in an interrupt handler.
+uint32_t f3d_isqrt32(uint32_t v);
 
 // |(x, y, z)|, rounded up (at most about 0.02 % too long).
 fx32 f3d_length_up(fx32 x, fx32 y, fx32 z);
@@ -28,8 +34,14 @@ fx32 f3d_length_up(fx32 x, fx32 y, fx32 z);
 void f3d_frustum_from_projection(f3d_frustum *f, const fx32 projection[16]);
 
 // True when the sphere is entirely outside one plane. Centre in view space.
-// Fills in plane lengths as it goes, hence the writable frustum.
+// The first test fills in the plane lengths, hence the writable frustum.
 bool f3d_frustum_sphere_outside(f3d_frustum *f, f3d_vec3 centre, fx32 radius);
+
+// The whole test for one mesh: a model space sphere, moved by `model` (NULL for
+// identity) and `view` (rigid, NULL for identity). Same answer as the separate
+// calls, with fewer of them.
+bool f3d_frustum_model_outside(f3d_frustum *f, const fx32 *model, const fx32 *view,
+                               const f3d_vec3 *centre, fx32 radius);
 
 // Point times 4x3 matrix.
 f3d_vec3 f3d_mat43_point(const fx32 m[12], f3d_vec3 p);

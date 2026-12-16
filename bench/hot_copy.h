@@ -14,7 +14,9 @@
 #define HOT_CAT(a, b) HOT_CAT2(a, b)
 #define HOT(name) HOT_CAT(HOT_PREFIX, name)
 
+#define f3d_isqrt32 HOT(isqrt32)
 #define f3d_length_up HOT(length_up)
+#define f3d_frustum_model_outside HOT(frustum_model_outside)
 #define f3d_frustum_from_projection HOT(frustum_from_projection)
 #define f3d_frustum_sphere_outside HOT(frustum_sphere_outside)
 #define f3d_mat43_point HOT(mat43_point)
@@ -29,8 +31,6 @@
 #define f3d_mat43_from_basis HOT(mat43_from_basis)
 #define portal_clip HOT(portal_clip)
 
-#define isqrt32 frustum_isqrt32 // both files have a static one
 #include "../src/core/f3d_frustum.c"
-#undef isqrt32
 #include "../src/core/f3d_space.c"
 #include "portal.c"

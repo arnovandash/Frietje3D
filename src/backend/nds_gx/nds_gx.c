@@ -83,6 +83,18 @@ typedef struct {
     uint32_t pltt_base;
 } gx_texture;
 
+// Material registers as last written. They keep their value from one list to
+// the next, so equal ones are not sent again.
+typedef struct {
+    uint32_t dif_amb, spe_emi, polygon_attr;
+    int texture; // slot, -1 for untextured
+    bool valid;  // false after anything else wrote to them
+} gx_material_state;
+
+static gx_texture gx_textures[GX_MAX_TEXTURES]; // only read when the texture changes
+
+// In DTCM: the CPU works on this while DMA keeps main RAM busy, and a cache
+// miss then costs up to 25 times more (bench: lap.miss).
 static struct {
     const f3dm_mesh *meshes; // tables in the permanent arena, as on disk
     const f3dm_part *parts;
@@ -90,7 +102,6 @@ static struct {
     const uint8_t *lists;     // in the staging arena
     int mesh_count;
     int material_count;
-    gx_texture textures[GX_MAX_TEXTURES];
     int texture_count;
     uint32_t tex_vram_used;
     uint32_t pal_vram_used;
@@ -102,9 +113,14 @@ static struct {
     fx32 projection[16];    // last projection set, restored by end_screen
     fx32 view[12];
     f3d_frustum frustum;    // of that projection
+    gx_material_state material;
+    bool view_is_identity;
     bool matrix_pushed;
+    bool hw_counts;         // read the hardware's counters at the end of a frame
+    bool error_flags_seen;  // the first read only clears what start-up left
     f3d_frame_stats stats;
-} gx;
+    f3d_gx_errors errors;
+} gx DTCM_BSS;
 
 static inline void gx_wait_idle(void)
 {
@@ -127,8 +143,60 @@ static inline void gx_flush_pending(void)
     }
 }
 
-static void copy16(volatile uint16_t *dst, const uint8_t *src, uint32_t bytes)
+// Parameter blocks go out in bursts of six or eight words. The FIFO address is
+// mirrored over 16 words, so a store multiple feeds it in order. A block
+// follows its command word, also written to the FIFO port.
+static inline __attribute__((always_inline, target("arm"))) void gx_send12(const fx32 *src)
 {
+    asm volatile("ldmia %[src]!, {r4-r9}\n"
+                 "stmia %[fifo], {r4-r9}\n"
+                 "ldmia %[src]!, {r4-r9}\n"
+                 "stmia %[fifo], {r4-r9}"
+                 : [src] "+r"(src)
+                 : [fifo] "r"(REG_F3D_GXFIFO_ADDR), "m"(*(const fx32 (*)[12])src)
+                 : "r4", "r5", "r6", "r7", "r8", "r9");
+}
+
+static inline __attribute__((always_inline, target("arm"))) void gx_send16(const fx32 *src)
+{
+    asm volatile("ldmia %[src]!, {r4-r10, r12}\n"
+                 "stmia %[fifo], {r4-r10, r12}\n"
+                 "ldmia %[src]!, {r4-r10, r12}\n"
+                 "stmia %[fifo], {r4-r10, r12}"
+                 : [src] "+r"(src)
+                 : [fifo] "r"(REG_F3D_GXFIFO_ADDR), "m"(*(const fx32 (*)[16])src)
+                 : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12");
+}
+
+// The drop and late-line flags stay set until written back.
+static inline void gx_collect_errors(void)
+{
+    uint16_t control = REG_F3D_DISP3DCNT;
+    if ((control & (D3D_ACK_UNDERFLOW | D3D_ACK_OVERFLOW)) != 0) {
+        REG_F3D_DISP3DCNT = control;
+        if (gx.error_flags_seen) {
+            gx.errors.polys_dropped += (control & D3D_ACK_OVERFLOW) != 0;
+            gx.errors.lines_late += (control & D3D_ACK_UNDERFLOW) != 0;
+        }
+    }
+    gx.error_flags_seen = true;
+}
+
+// Video memory takes no byte writes. DMA is twice as fast as the CPU here, but
+// it only moves whole words and cannot see the TCMs.
+static void copy_to_vram(volatile uint16_t *dst, const uint8_t *src, uint32_t bytes)
+{
+    uintptr_t from = (uintptr_t)src;
+    if (((from | (uintptr_t)dst | bytes) & 3) == 0 && bytes != 0 && from >= 0x02000000 &&
+        from + bytes <= 0x02FF0000) {
+        gx_wait_dma();
+        DC_FlushRange(src, bytes);
+        REG_F3D_DMA3SAD = (uint32_t)from;
+        REG_F3D_DMA3DAD = (uint32_t)dst;
+        REG_F3D_DMA3CNT = F3D_DMA_ENABLE | F3D_DMA_32BIT | (bytes / 4);
+        gx_wait_dma();
+        return;
+    }
     for (uint32_t i = 0; i + 1 < bytes; i += 2)
         *dst++ = (uint16_t)(src[i] | (src[i + 1] << 8));
 }
@@ -159,6 +227,7 @@ void f3d_backend_init(void)
         GX_CMD(GXCMD_MTX_IDENTITY) = 0;
     }
 
+    gx.hw_counts = true;
     gx.light_vector = 0x200u << 10; // straight down until set
     gx.light_color = 0x7FFF;
 }
@@ -188,12 +257,12 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size)
     // The banks are only writable by the CPU while mapped as plain LCD memory.
     vramSetBankA(VRAM_A_LCD);
     vramSetBankE(VRAM_E_LCD);
-    copy16((volatile uint16_t *)VRAM_A + tex_at / 2, f3dt + h.tex_offset, h.tex_bytes);
-    copy16((volatile uint16_t *)VRAM_E + pal_at / 2, f3dt + h.pal_offset, h.pal_colors * 2u);
+    copy_to_vram((volatile uint16_t *)VRAM_A + tex_at / 2, f3dt + h.tex_offset, h.tex_bytes);
+    copy_to_vram((volatile uint16_t *)VRAM_E + pal_at / 2, f3dt + h.pal_offset, h.pal_colors * 2u);
     vramSetBankA(VRAM_A_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
 
-    gx_texture *t = &gx.textures[gx.texture_count];
+    gx_texture *t = &gx_textures[gx.texture_count];
     t->teximage_param = (tex_at >> 3) | ((uint32_t)h.s_size << 20) |
                         ((uint32_t)h.t_size << 23) | ((uint32_t)h.format << 26);
     t->pltt_base = pal_at >> pal_shift;
@@ -306,6 +375,7 @@ void f3d_backend_configure(const f3d_render_config *config)
     gx.clear_color = (config->clear_color & 0x7FFFu) | (config->clear_transparent ? 0u : 31u << 16);
     REG_F3D_CLEAR_COLOR = gx.clear_color;
     gx.swap_param = config->w_buffer ? 2u : 0u; // bit 1: W buffering
+    gx.hw_counts = !config->skip_hw_counts;
 }
 
 void f3d_backend_set_viewport(int x, int y, int width, int height)
@@ -318,37 +388,52 @@ void f3d_backend_set_viewport(int x, int y, int width, int height)
     GX_CMD(GXCMD_VIEWPORT) = gx.viewport;
 }
 
-ITCM_CODE static void load_projection(const fx32 projection[16])
+// Not inlined: its bursts need ARM state, and GCC would put it in Thumb callers.
+ITCM_CODE F3D_ARM_CODE __attribute__((noinline)) static void load_projection(const fx32 projection[16])
 {
     GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
-    for (int i = 0; i < 16; i++)
-        GX_CMD(GXCMD_MTX_LOAD_4x4) = (uint32_t)projection[i];
+    GX_FIFO = GXCMD_MTX_LOAD_4x4;
+    gx_send16(projection);
     GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
+}
+
+// Keep a copy for end_screen, and the planes for culling. The planes and the
+// lengths they have collected stay when the projection is the same again.
+ITCM_CODE F3D_ARM_CODE static void store_projection(const fx32 projection[16])
+{
+    fx32 changed = 0;
+    for (int i = 0; i < 16; i++) {
+        changed |= gx.projection[i] ^ projection[i];
+        gx.projection[i] = projection[i];
+    }
+    if (changed)
+        f3d_frustum_from_projection(&gx.frustum, projection);
 }
 
 void f3d_backend_set_projection(const fx32 projection[16])
 {
+    store_projection(projection);
     gx_flush_pending();
-    memcpy(gx.projection, projection, sizeof(gx.projection));
-    f3d_frustum_from_projection(&gx.frustum, projection);
     load_projection(projection);
 }
 
-ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
+ITCM_CODE F3D_ARM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
 {
     gx.stats = (f3d_frame_stats){ 0 };
     gx.matrix_pushed = false;
-    memcpy(gx.projection, projection, sizeof(gx.projection));
-    f3d_frustum_from_projection(&gx.frustum, projection);
-    memcpy(gx.view, view, sizeof(gx.view));
+    gx.material.valid = false;
+    gx_collect_errors();
+    store_projection(projection);
+    fx32 off = 0; // collects every difference from the identity
+    for (int i = 0; i < 12; i++) {
+        gx.view[i] = view[i];
+        off |= view[i] ^ (i == 0 || i == 4 || i == 8 ? FX_ONE : 0);
+    }
+    gx.view_is_identity = off == 0;
 
-    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_PROJECTION;
-    for (int i = 0; i < 16; i++)
-        GX_CMD(GXCMD_MTX_LOAD_4x4) = (uint32_t)projection[i];
-
-    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
-    for (int i = 0; i < 12; i++)
-        GX_CMD(GXCMD_MTX_LOAD_4x3) = (uint32_t)view[i];
+    load_projection(projection);
+    GX_FIFO = GXCMD_MTX_LOAD_4x3;
+    gx_send12(view);
 
     // The hardware rotates the light by the current vector matrix when it
     // is set, so setting it right after the view load keeps it world-fixed.
@@ -356,34 +441,49 @@ ITCM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 vie
     GX_CMD(GXCMD_LIGHT_COLOR) = gx.light_color;
 }
 
-static bool outside_view(const f3dm_mesh *m, const fx32 *model)
+// Write the registers that differ from the last list's. DMA must be idle.
+static inline __attribute__((always_inline)) void send_material(const f3dm_material *mat, int slot)
 {
-    f3d_vec3 centre = m->centre;
-    fx32 radius = m->radius;
-    if (model != NULL) {
-        centre = f3d_mat43_point(model, centre);
-        radius = f3d_mat43_radius(model, radius);
+    gx_material_state *last = &gx.material;
+    bool all = !last->valid;
+    // With bit 15 this also sets the vertex colour, which a list may have
+    // changed since.
+    if (all || mat->dif_amb != last->dif_amb || (mat->dif_amb & 0x8000))
+        GX_CMD(GXCMD_DIF_AMB) = last->dif_amb = mat->dif_amb;
+    if (all || mat->spe_emi != last->spe_emi)
+        GX_CMD(GXCMD_SPE_EMI) = last->spe_emi = mat->spe_emi;
+    if (all || mat->polygon_attr != last->polygon_attr)
+        GX_CMD(GXCMD_POLYGON_ATTR) = last->polygon_attr = mat->polygon_attr;
+    if (slot >= gx.texture_count)
+        slot = -1;
+    if (all || slot != last->texture) {
+        last->texture = slot;
+        if (slot >= 0) {
+            GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx_textures[slot].teximage_param;
+            GX_CMD(GXCMD_PLTT_BASE) = gx_textures[slot].pltt_base;
+        } else {
+            GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0;
+        }
     }
-    centre = f3d_mat43_point(gx.view, centre); // the view is rigid
-    return f3d_frustum_sphere_outside(&gx.frustum, centre, radius);
+    last->valid = true;
 }
 
 // `texture` replaces the texture of every material, unless it is NULL.
-ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
+ITCM_CODE F3D_ARM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
 {
     if (mesh < 0 || mesh >= gx.mesh_count)
         return;
     const f3dm_mesh *m = &gx.meshes[mesh];
-    if (outside_view(m, model)) {
+    if (f3d_frustum_model_outside(&gx.frustum, model, gx.view_is_identity ? NULL : gx.view,
+                                  &m->centre, m->radius)) {
         gx.stats.culled++;
         return;
     }
 
     gx_flush_pending();
     if (model != NULL) {
-        GX_CMD(GXCMD_MTX_PUSH) = 0;
-        for (int i = 0; i < 12; i++)
-            GX_CMD(GXCMD_MTX_MULT_4x3) = (uint32_t)model[i];
+        GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_MULT_4x3 << 8; // packed pair
+        gx_send12(model);
         gx.matrix_pushed = true;
     }
 
@@ -393,15 +493,7 @@ ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
         int slot = texture != NULL ? *texture : mat->texture;
         // Wait for any previous part's DMA3 before writing GXFIFO registers.
         gx_wait_dma();
-        GX_CMD(GXCMD_DIF_AMB) = mat->dif_amb;
-        GX_CMD(GXCMD_SPE_EMI) = mat->spe_emi;
-        GX_CMD(GXCMD_POLYGON_ATTR) = mat->polygon_attr;
-        if (slot >= 0 && slot < gx.texture_count) {
-            GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx.textures[slot].teximage_param;
-            GX_CMD(GXCMD_PLTT_BASE) = gx.textures[slot].pltt_base;
-        } else {
-            GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0; // texture state is sticky
-        }
+        send_material(mat, slot < 0 ? -1 : slot);
 
         // Hand the baked list to DMA 3. It feeds the FIFO in bursts whenever
         // the FIFO drops below half full, and the bit clears when it is done.
@@ -417,12 +509,12 @@ ITCM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
     gx.stats.verts += m->verts;
 }
 
-ITCM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
+ITCM_CODE F3D_ARM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
 {
     draw_mesh(mesh, NULL, model);
 }
 
-ITCM_CODE void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model)
+ITCM_CODE F3D_ARM_CODE void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model)
 {
     draw_mesh(mesh, &texture, model);
 }
@@ -465,11 +557,12 @@ void f3d_backend_begin_screen(fx32 w)
 
     // Polygon attributes are latched at BEGIN_VTXS and the texture state is
     // sticky, so set both explicitly.
+    gx.material.valid = false;
     GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0;
     GX_CMD(GXCMD_POLYGON_ATTR) = SCREEN_POLY_ATTR;
 }
 
-void f3d_backend_screen_rect(int x, int y, int w, int h, uint16_t color)
+ITCM_CODE F3D_ARM_CODE void f3d_backend_screen_rect(int x, int y, int w, int h, uint16_t color)
 {
     GX_CMD(GXCMD_COLOR) = color & 0x7FFF;
     GX_CMD(GXCMD_BEGIN_VTXS) = 1; // quads
@@ -485,7 +578,7 @@ void f3d_backend_screen_rect(int x, int y, int w, int h, uint16_t color)
     gx.stats.verts += 4;
 }
 
-void f3d_backend_screen_line(int x0, int y0, int x1, int y1, uint16_t color)
+ITCM_CODE F3D_ARM_CODE void f3d_backend_screen_line(int x0, int y0, int x1, int y1, uint16_t color)
 {
     // A degenerate triangle (a, b, b) is drawn by the hardware as a 1 px line.
     GX_CMD(GXCMD_COLOR) = color & 0x7FFF;
@@ -500,28 +593,36 @@ void f3d_backend_screen_line(int x0, int y0, int x1, int y1, uint16_t color)
     gx.stats.verts += 3;
 }
 
-void f3d_backend_end_screen(void)
+F3D_ARM_CODE void f3d_backend_end_screen(void)
 {
+    gx.material.valid = false; // callers may set registers of their own
     load_projection(gx.projection);
-    for (int i = 0; i < 12; i++)
-        GX_CMD(GXCMD_MTX_LOAD_4x3) = (uint32_t)gx.view[i];
+    GX_FIFO = GXCMD_MTX_LOAD_4x3;
+    gx_send12(gx.view);
     GX_CMD(GXCMD_VIEWPORT) = gx.viewport;
 }
 
 ITCM_CODE void f3d_backend_end_frame(void)
 {
     gx_flush_pending();
-    // Let the geometry engine drain so the RAM counters are final.
-    gx_wait_idle();
-    uint32_t count = REG_F3D_RAM_COUNT;
-    gx.stats.hw_polys = count & 0xFFF;
-    gx.stats.hw_verts = (count >> 16) & 0x1FFF;
+    if (gx.hw_counts) {
+        // Let the geometry engine drain so the RAM counters are final.
+        gx_wait_idle();
+        uint32_t count = REG_F3D_RAM_COUNT;
+        gx.stats.hw_polys = count & 0xFFF;
+        gx.stats.hw_verts = (count >> 16) & 0x1FFF;
+    }
     GX_CMD(GXCMD_SWAP_BUFFERS) = gx.swap_param; // takes effect at the next VBlank
 }
 
 const f3d_frame_stats *f3d_backend_stats(void)
 {
     return &gx.stats;
+}
+
+f3d_gx_errors f3d_backend_errors(void)
+{
+    return gx.errors;
 }
 
 #endif // F3D_TARGET_NDS

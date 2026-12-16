@@ -52,6 +52,9 @@ static void test_frustum(const fx32 *p, fx32 range, fx32 max_radius)
 {
     f3d_frustum f;
     f3d_frustum_from_projection(&f, p);
+    CHECK(f.simple);
+    f3d_frustum full = f;
+    full.simple = false;
     int outside = 0, missed = 0, wrong = 0;
     for (int n = 0; n < 20000; n++) {
         f3d_vec3 c = { rnd(range), rnd(range), rnd(range) };
@@ -62,6 +65,7 @@ static void test_frustum(const fx32 *p, fx32 range, fx32 max_radius)
             loose = fmin(loose, plane_gap(p, i, c, r * 1.001 + 2));
         }
         bool culled = f3d_frustum_sphere_outside(&f, c, r);
+        CHECK(f3d_frustum_sphere_outside(&full, c, r) == culled); // the short test agrees
         outside += culled;
         wrong += culled && gap >= 0;       // would drop something visible
         missed += !culled && loose < 0;    // clearly outside, but drawn
@@ -202,6 +206,33 @@ int main(void)
         CHECK(got >= exact && got <= exact * 1.0002 + 1);
     }
 
+    // integer root: exact at and around every square
+    for (uint32_t n = 1; n < 65536; n++)
+        CHECK(f3d_isqrt32(n * n) == n && f3d_isqrt32(n * n - 1) == n - 1);
+    CHECK(f3d_isqrt32(0) == 0 && f3d_isqrt32(UINT32_MAX) == 65535);
+
+    // clean-up of blended rotations: unit rows, and Z right to 0.9 of a unit by
+    // the series near unit length, to 2 by root and divide (both round down)
+    for (int n = 0; n < 20000; n++) {
+        f3d_basis a, b, mix;
+        f3d_basis_identity(&a);
+        f3d_basis_rotate(&a, rnd(32767), rnd(32767), rnd(32767));
+        b = a;
+        int32_t turn = n & 1 ? 2000 : 12000;
+        f3d_basis_rotate(&b, rnd(turn), rnd(turn), rnd(turn));
+        f3d_basis_lerp(&mix, &a, &b, abs(rnd(FX_ONE)));
+        double z[3] = { mix.m[6], mix.m[7], mix.m[8] };
+        double len = sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+        f3d_basis_orthonormalize(&mix);
+        for (int k = 0; k < 3; k++)
+            CHECK(fabs(mix.m[6 + k] - z[k] * 4096 / len) <= (fabs(len - 4096) < 120 ? 0.9 : 2.0));
+        for (int r = 0; r < 9; r += 3) {
+            double sq = (double)mix.m[r] * mix.m[r] + (double)mix.m[r + 1] * mix.m[r + 1] +
+                        (double)mix.m[r + 2] * mix.m[r + 2];
+            CHECK(fabs(sqrt(sq) - 4096) <= 2.0);
+        }
+    }
+
     // frustum: the 60 degree bench camera, and one without a far plane whose
     // matrix is scaled up, as Elite uses for planets
     f3d_perspective(F3D_DEG(60), FX(256.0 / 192.0), FX(0.5), FX(32.0), proj);
@@ -216,6 +247,28 @@ int main(void)
     f3d_frustum_from_projection(&open, wide);
     CHECK(!f3d_frustum_sphere_outside(&open, (f3d_vec3){ 0, 0, FX(-500000.0) }, 1));
     CHECK(f3d_frustum_sphere_outside(&open, (f3d_vec3){ 0, 0, FX(5.0) }, FX(4.0)));
+
+    // the one-call mesh test gives the answer of the separate calls
+    f3d_perspective(F3D_DEG(60), FX(256.0 / 192.0), FX(0.5), FX(32.0), proj);
+    f3d_frustum_from_projection(&open, proj);
+    int dropped = 0;
+    for (int n = 0; n < 5000; n++) {
+        fx32 vw[12];
+        f3d_camera_orbit(&cam, rnd(30000), rnd(3000));
+        f3d_camera_view_matrix(&cam, vw);
+        f3d_mat43_rotate_xy(mb, rnd(32767), rnd(32767),
+                            (f3d_vec3){ rnd(FX(20.0)), rnd(FX(20.0)), rnd(FX(20.0)) });
+        f3d_vec3 c = { rnd(FX(2.0)), rnd(FX(2.0)), rnd(FX(2.0)) }, w = f3d_mat43_point(mb, c);
+        fx32 r = f3d_mat43_radius(mb, FX(1.5));
+        bool out = f3d_frustum_sphere_outside(&open, f3d_mat43_point(vw, w), r);
+        CHECK(f3d_frustum_model_outside(&open, mb, vw, &c, FX(1.5)) == out);
+        CHECK(f3d_frustum_model_outside(&open, mb, NULL, &c, FX(1.5)) ==
+              f3d_frustum_sphere_outside(&open, w, r));
+        CHECK(f3d_frustum_model_outside(&open, NULL, vw, &c, FX(1.5)) ==
+              f3d_frustum_sphere_outside(&open, f3d_mat43_point(vw, c), FX(1.5)));
+        dropped += out;
+    }
+    CHECK(dropped > 500 && dropped < 4500);
 
     // sphere transform: every point of the sphere stays inside
     for (int n = 0; n < 500; n++) {

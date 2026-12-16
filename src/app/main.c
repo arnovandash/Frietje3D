@@ -104,6 +104,9 @@ static void hud_draw(const f3d_telemetry_block *t)
            (unsigned long)t->frame_capacity);
     printf("\x1b[16;1Hoverflow %lu  overrun %lu  ", (unsigned long)t->arena_overflows,
            (unsigned long)t->overruns);
+    printf("\x1b[17;1H%s %lu  %s %lu  ", t->polys_dropped ? "POLY FULL" : "poly full",
+           (unsigned long)t->polys_dropped, t->lines_late ? "LINE LATE" : "line late",
+           (unsigned long)t->lines_late);
 }
 
 int main(void)
@@ -227,6 +230,9 @@ int main(void)
         t->arena_overflows = perm_arena.overflows + staging_arena.overflows +
                              frame_arena.overflows;
         t->keys = held;
+        f3d_gx_errors errors = f3d_backend_errors();
+        t->polys_dropped = errors.polys_dropped;
+        t->lines_late = errors.lines_late;
 
         hud_draw(t);
 
