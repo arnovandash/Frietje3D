@@ -51,6 +51,19 @@ melonDS is more generous than the hardware. Stay inside these, even if a scene l
 
 The measurements are in [bench/RESULTS.md](bench/RESULTS.md).
 
+### What going over a limit looks like
+
+| | Dropped polygons | Unfinished lines |
+|---|---|---|
+| Cause | The frame's polygon or vertex memory is full (2,048 polygons, 6,144 vertices) | Too many polygons overlap on the same screen lines. The DS draws each line just before it is shown, with only a small buffer of finished lines |
+| On screen | Parts of models are missing, usually whatever was drawn last | Glitchy horizontal strips |
+| Flag in `DISP3DCNT` (`0x04000060`) | Bit 13 | Bit 12 |
+| In melonDS | Drops polygons and sets the flag, but allows 2,048 quad-strip polygons where a DS stops at about 1,700 | Never happens |
+
+Both flags stay set until a 1 is written to them. To check a frame, read the register and write the same value back, as `gx_errors()` in [bench/main.c](bench/main.c) does. The line check only means something on a real DS.
+
+The engine clears both flags at start-up but does not check them yet. Showing them in the debug display is planned.
+
 ## Controls
 
 D-pad or a touch drag orbits the camera.
