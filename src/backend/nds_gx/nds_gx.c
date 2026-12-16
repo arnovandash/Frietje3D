@@ -94,13 +94,23 @@ typedef struct {
     uint32_t tex_bytes;
     uint32_t pal_offset;
     uint32_t pal_bytes;
+    uint32_t last_used_frame;
     int8_t tex_bank;
     int8_t pal_bank;
     int8_t pal_entry;
     uint16_t placeholder_color;
     bool in_use;
     bool ready;
+    bool drawn;
 } gx_texture;
+
+typedef struct {
+    uint32_t tex_offset;
+    uint32_t tex_bytes;
+    uint32_t reclaim_at;
+    int8_t tex_bank;
+    int8_t pal_entry;
+} gx_retired_vram;
 
 typedef struct {
     uint64_t hash_a;
@@ -136,6 +146,7 @@ typedef struct {
 
 static gx_texture gx_textures[GX_MAX_TEXTURES]; // only read when the texture changes
 static gx_palette gx_palettes[GX_MAX_TEXTURES];
+static gx_retired_vram gx_retired[GX_MAX_TEXTURES];
 static gx_upload_job gx_upload_queue[GX_UPLOAD_QUEUE_CAP];
 static f3d_vram_pool gx_tex_pools[TEX_BANK_COUNT];
 static f3d_vram_pool gx_pal_pools[PAL_BANK_COUNT];
@@ -156,6 +167,8 @@ static struct {
     uint32_t uploads_completed;
     uint32_t late_uploads;
     uint32_t pal_dedup_hits;
+    uint32_t frame_seq;
+    uint32_t retired_count;
     uint32_t light_vector;
     uint32_t light_color;
     uint32_t clear_color;
@@ -356,6 +369,7 @@ void f3d_backend_set_vram_banks(uint8_t tex_banks, uint8_t pal_banks)
     gx.upload_head = 0;
     gx.upload_count = 0;
     gx.pal_dedup_hits = 0;
+    gx.retired_count = 0;
     gx.material.valid = false;
     memset(gx_textures, 0, sizeof(gx_textures));
     memset(gx_palettes, 0, sizeof(gx_palettes));
@@ -549,6 +563,35 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size)
     return slot;
 }
 
+static void release_texture_vram(int8_t tex_bank, uint32_t tex_offset, uint32_t tex_bytes,
+                                 int8_t pal_entry)
+{
+    if (tex_bank >= 0 && tex_bytes > 0)
+        f3d_vram_pool_free(&gx_tex_pools[tex_bank], tex_offset, tex_bytes);
+    if (pal_entry >= 0) {
+        gx_palette *e = &gx_palettes[pal_entry];
+        if (e->ref_count > 0 && --e->ref_count == 0) {
+            if (e->pal_bank >= 0 && e->pal_bytes > 0)
+                f3d_vram_pool_free(&gx_pal_pools[e->pal_bank], e->pal_offset, e->pal_bytes);
+            memset(e, 0, sizeof(*e));
+        }
+    }
+}
+
+static void reclaim_retired_vram(void)
+{
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < gx.retired_count; i++) {
+        gx_retired_vram *r = &gx_retired[i];
+        if ((int32_t)(gx.frame_seq - r->reclaim_at) >= 0) {
+            release_texture_vram(r->tex_bank, r->tex_offset, r->tex_bytes, r->pal_entry);
+        } else {
+            gx_retired[kept++] = *r;
+        }
+    }
+    gx.retired_count = kept;
+}
+
 void f3d_backend_free_texture(int slot)
 {
     if (slot < 0 || slot >= GX_MAX_TEXTURES || !gx_textures[slot].in_use)
@@ -570,15 +613,18 @@ void f3d_backend_free_texture(int slot)
     }
 
     gx_texture *t = &gx_textures[slot];
-    if (t->tex_bank >= 0 && t->tex_bytes > 0)
-        f3d_vram_pool_free(&gx_tex_pools[t->tex_bank], t->tex_offset, t->tex_bytes);
-    if (t->pal_entry >= 0) {
-        gx_palette *e = &gx_palettes[t->pal_entry];
-        if (e->ref_count > 0 && --e->ref_count == 0) {
-            if (e->pal_bank >= 0 && e->pal_bytes > 0)
-                f3d_vram_pool_free(&gx_pal_pools[e->pal_bank], e->pal_offset, e->pal_bytes);
-            memset(e, 0, sizeof(*e));
-        }
+    uint32_t reclaim_at = t->last_used_frame + 2u;
+    if (t->drawn && (int32_t)(gx.frame_seq - reclaim_at) < 0 &&
+        gx.retired_count < GX_MAX_TEXTURES) {
+        gx_retired[gx.retired_count++] = (gx_retired_vram){
+            .tex_offset = t->tex_offset,
+            .tex_bytes = t->tex_bytes,
+            .reclaim_at = reclaim_at,
+            .tex_bank = t->tex_bank,
+            .pal_entry = t->pal_entry,
+        };
+    } else {
+        release_texture_vram(t->tex_bank, t->tex_offset, t->tex_bytes, t->pal_entry);
     }
     memset(t, 0, sizeof(*t));
     if (gx.material.texture == slot)
@@ -852,6 +898,9 @@ void f3d_backend_set_projection(const fx32 projection[16])
 
 ITCM_CODE F3D_ARM_CODE void f3d_backend_begin_frame(const fx32 projection[16], const fx32 view[12])
 {
+    gx.frame_seq++;
+    if (gx.retired_count > 0)
+        reclaim_retired_vram();
     gx.stats = (f3d_frame_stats){ 0 };
     gx.matrix_pushed = false;
     gx.material.valid = false;
@@ -903,6 +952,8 @@ static inline __attribute__((always_inline)) void send_material(const f3dm_mater
     } else if (all || slot != last->texture) {
         last->texture = slot;
         if (slot >= 0) {
+            gx_textures[slot].drawn = true;
+            gx_textures[slot].last_used_frame = gx.frame_seq;
             GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx_textures[slot].teximage_param;
             GX_CMD(GXCMD_PLTT_BASE) = gx_textures[slot].pltt_base;
         } else {

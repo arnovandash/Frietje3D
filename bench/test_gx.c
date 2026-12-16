@@ -699,15 +699,29 @@ void test_textures(void)
     put_text("tex.free",
              (after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0) ? "ok" : "fail");
 
-    // Restore default banks and checker texture.
+    // Restore default banks and test 1-frame deferred VRAM reclaim.
     f3d_backend_set_vram_banks(F3D_VRAM_A, F3D_VRAM_E);
+    int chk = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    begin();
+    f3d_backend_draw_mesh_textured(3, chk, NULL);
+    f3d_backend_end_frame();
+    f3d_backend_free_texture(chk);
+    bool deferred_ok = f3d_backend_tex_stats().tex_vram_used > 0;
+    for (int i = 0; i < 2; i++) {
+        begin();
+        f3d_backend_end_frame();
+    }
+    f3d_tex_stats after_reclaim = f3d_backend_tex_stats();
+    bool reclaim_ok = deferred_ok && after_reclaim.tex_vram_used == 0 &&
+                      after_reclaim.pal_vram_used == 0;
+    put_text("tex.reclaim", reclaim_ok ? "ok" : "fail");
     f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
     REG_F3D_DISP3DCNT = control;
 
     bool all_ok = queued_ok && ph_drawn > 0 && ph_wrong == 0 && early_bytes == 0 &&
                   late_before == 1 && queue_ok && tx_drawn > 0 && tx_good == tx_drawn &&
                   tx_red == 0 && loaded == 36 && peak_tex > 128u * 1024u && dedup_ok &&
-                  after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0;
+                  reclaim_ok && after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0;
     summary("Textures: %s (%d vbl, %lu KB)", all_ok ? "ok" : "FAIL", vbl,
             (unsigned long)(peak_tex / 1024u));
 }

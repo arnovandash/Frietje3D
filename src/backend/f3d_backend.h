@@ -77,6 +77,8 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
 void f3d_backend_set_vram_banks(uint8_t tex_banks, uint8_t pal_banks);
 
 // Release a texture slot and return its VRAM blocks to the pools.
+// If the texture was drawn in the last frame, VRAM reclaim is deferred to a
+// subsequent begin_frame() once GX has finished rasterizing it.
 void f3d_backend_free_texture(int slot);
 
 // Reserve a texture slot and VRAM blocks for `f3dt` and queue its data for
