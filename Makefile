@@ -2,6 +2,8 @@
 #
 #   make             bake assets and build frietje3d.nds (needs BlocksDS)
 #   make docker      same, but compile inside the BlocksDS Docker image
+#   make lib         build build/libfrietje3d_nds.a (engine only)
+#   make docker-lib  same, inside the Docker image
 #   make bake        run the asset baker only
 #   make host-test   compile and run the core tests with the host compiler
 #   make verify      run the IPC smoke test against a running melonDS
@@ -27,6 +29,7 @@ GENDIR   := $(BUILD)/gen
 OBJDIR   := $(BUILD)/obj
 
 CC      := $(ARM_NONE_EABI_PATH)arm-none-eabi-gcc
+AR      := $(ARM_NONE_EABI_PATH)arm-none-eabi-ar
 NDSTOOL := $(BLOCKSDS)/tools/ndstool/ndstool
 BIN2C   := $(BLOCKSDS)/tools/bin2c/bin2c
 SPECS   := $(BLOCKSDS)/sys/crts/ds_arm9.specs
@@ -57,7 +60,7 @@ STD_PLATFORM := -std=gnu11
 LDFLAGS  := $(ARCH) -L$(LIBNDS)/lib -Wl,-Map,$(MAP) \
             -Wl,--start-group -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
-.PHONY: all bake docker host-test verify clean check-toolchain bench bench-bake docker-bench
+.PHONY: all bake docker lib docker-lib host-test verify clean check-toolchain bench bench-bake docker-bench
 
 all: $(ROM)
 
@@ -122,6 +125,19 @@ $(ROM): $(ELF)
 # runs on the host first and the container only compiles. ---
 docker: bake
 	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make
+
+# --- static library (core + nds_gx, no app or benchmark assets) ---
+LIB         := $(BUILD)/libfrietje3d_nds.a
+ENGINE_OBJS := $(filter-out $(OBJDIR)/src/app/%,$(SOURCES:%.c=$(OBJDIR)/%.o))
+
+lib: $(LIB)
+
+$(LIB): $(ENGINE_OBJS)
+	@echo "  AR      $@"
+	@$(AR) rcs $@ $(ENGINE_OBJS)
+
+docker-lib: bake
+	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make lib
 
 # --- hardware benchmark: the engine plus bench/, see bench/README.md ---
 BENCH_ROM   := $(NAME)-bench.nds

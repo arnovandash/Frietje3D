@@ -583,21 +583,31 @@ static int gx_dim_code(uint16_t px)
     return -1;
 }
 
-int f3d_backend_load_texture_raw(const f3d_raw_texture *desc)
+static bool validate_raw_texture(const f3d_raw_texture *desc, int *s_code, int *t_code,
+                                 uint32_t *pal_bytes)
 {
     if (desc == NULL || desc->texels == NULL || desc->tex_bytes == 0)
-        return -1;
+        return false;
     if (desc->format < TEX_FMT_PAL4 || desc->format > TEX_FMT_COMP4X4)
-        return -1;
-    int s_code = gx_dim_code(desc->width);
-    int t_code = gx_dim_code(desc->height);
-    if (s_code < 0 || t_code < 0)
-        return -1;
+        return false;
+    *s_code = gx_dim_code(desc->width);
+    *t_code = gx_dim_code(desc->height);
+    if (*s_code < 0 || *t_code < 0)
+        return false;
     if (desc->format == TEX_FMT_COMP4X4 &&
         ((gx.tex_banks & F3D_VRAM_B) == 0 || desc->idx == NULL || (desc->tex_bytes & 3u) != 0))
-        return -1;
-    uint32_t pal_bytes = (uint32_t)desc->pal_colors * 2u;
-    if (pal_bytes > 0 && desc->palette == NULL)
+        return false;
+    *pal_bytes = (uint32_t)desc->pal_colors * 2u;
+    if (*pal_bytes > 0 && desc->palette == NULL)
+        return false;
+    return true;
+}
+
+int f3d_backend_load_texture_raw(const f3d_raw_texture *desc)
+{
+    int s_code = 0, t_code = 0;
+    uint32_t pal_bytes = 0;
+    if (!validate_raw_texture(desc, &s_code, &t_code, &pal_bytes))
         return -1;
 
     int slot = reserve_texture_parts(desc->format, desc->flags, (uint8_t)s_code, (uint8_t)t_code,
@@ -627,6 +637,32 @@ void f3d_backend_clear_textures(void)
 static void release_texture_vram(int8_t tex_bank, uint32_t tex_offset, uint32_t tex_bytes,
                                  int16_t pal_entry);
 
+static bool update_palette_entry(int16_t pal_entry, const uint16_t *palette, uint32_t pal_bytes)
+{
+    if (pal_entry < 0)
+        return false;
+    gx_palette *e = &gx_palettes[pal_entry];
+    if (e->ref_count == 0 || !e->ready || e->pal_bytes != pal_bytes)
+        return false;
+    uint64_t ha = 0, hb = 0;
+    hash_palette((const uint8_t *)palette, pal_bytes, &ha, &hb);
+    copy_pal_chunk(e->pal_bank, e->pal_offset - pal_bank_base[e->pal_bank],
+                   (const uint8_t *)palette, pal_bytes);
+    e->hash_a = ha;
+    e->hash_b = hb;
+    return true;
+}
+
+bool f3d_backend_update_palette_shared(int slot, const uint16_t *palette, uint16_t pal_colors)
+{
+    if (slot < 0 || slot >= GX_MAX_TEXTURES || palette == NULL || pal_colors == 0)
+        return false;
+    gx_texture *t = &gx_textures[slot];
+    if (!t->in_use || !t->ready)
+        return false;
+    return update_palette_entry(t->pal_entry, palette, (uint32_t)pal_colors * 2u);
+}
+
 bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_colors)
 {
     if (slot < 0 || slot >= GX_MAX_TEXTURES || palette == NULL || pal_colors == 0)
@@ -636,21 +672,15 @@ bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_
         return false;
 
     uint32_t pal_bytes = (uint32_t)pal_colors * 2u;
+    if (t->pal_entry >= 0 && gx_palettes[t->pal_entry].ref_count == 1 &&
+        update_palette_entry(t->pal_entry, palette, pal_bytes))
+        return true;
+
     uint32_t format = (t->teximage_param >> 26) & 7u;
     uint32_t pal_align = (format == TEX_FMT_PAL4) ? 8u : 16u;
     uint32_t pal_shift = (format == TEX_FMT_PAL4) ? 3u : 4u;
     uint64_t ha = 0, hb = 0;
     hash_palette((const uint8_t *)palette, pal_bytes, &ha, &hb);
-
-    if (t->pal_entry >= 0 && gx_palettes[t->pal_entry].ref_count == 1 &&
-        gx_palettes[t->pal_entry].pal_bytes == pal_bytes) {
-        gx_palette *e = &gx_palettes[t->pal_entry];
-        copy_pal_chunk(e->pal_bank, e->pal_offset - pal_bank_base[e->pal_bank],
-                       (const uint8_t *)palette, pal_bytes);
-        e->hash_a = ha;
-        e->hash_b = hb;
-        return true;
-    }
 
     int16_t new_entry = -1;
     int8_t new_bank = -1;
@@ -778,24 +808,17 @@ void f3d_backend_free_texture(int slot)
         gx.material.valid = false;
 }
 
-int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t placeholder_color)
+static int push_upload_job(int slot, uint16_t placeholder_color, const uint8_t *tex_src,
+                           const uint8_t *idx_src, const uint8_t *pal_src, uint32_t idx_bytes)
 {
-    if (gx.upload_count >= GX_UPLOAD_QUEUE_CAP)
-        return -1;
-    f3dt_header h;
-    uint32_t idx_off = 0, idx_bytes = 0;
-    int slot = reserve_texture(f3dt, size, &h, &idx_off, &idx_bytes);
-    if (slot < 0)
-        return -1;
-
     gx_texture *t = &gx_textures[slot];
     t->placeholder_color = placeholder_color & 0x7FFFu;
 
     uint32_t tail = (gx.upload_head + gx.upload_count) % GX_UPLOAD_QUEUE_CAP;
     gx_upload_queue[tail] = (gx_upload_job){
-        .tex_src = f3dt + h.tex_offset,
-        .idx_src = idx_bytes > 0 ? f3dt + idx_off : NULL,
-        .pal_src = t->pal_bytes > 0 ? f3dt + h.pal_offset : NULL,
+        .tex_src = tex_src,
+        .idx_src = idx_bytes > 0 ? idx_src : NULL,
+        .pal_src = t->pal_bytes > 0 ? pal_src : NULL,
         .tex_bytes = t->tex_bytes,
         .idx_bytes = idx_bytes,
         .pal_bytes = t->pal_bytes,
@@ -807,6 +830,37 @@ int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t place
     };
     gx.upload_count++;
     return slot;
+}
+
+int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t placeholder_color)
+{
+    if (gx.upload_count >= GX_UPLOAD_QUEUE_CAP)
+        return -1;
+    f3dt_header h;
+    uint32_t idx_off = 0, idx_bytes = 0;
+    int slot = reserve_texture(f3dt, size, &h, &idx_off, &idx_bytes);
+    if (slot < 0)
+        return -1;
+    return push_upload_job(slot, placeholder_color, f3dt + h.tex_offset, f3dt + idx_off,
+                           f3dt + h.pal_offset, idx_bytes);
+}
+
+int f3d_backend_queue_texture_raw(const f3d_raw_texture *desc, uint16_t placeholder_color)
+{
+    if (gx.upload_count >= GX_UPLOAD_QUEUE_CAP)
+        return -1;
+    int s_code = 0, t_code = 0;
+    uint32_t pal_bytes = 0;
+    if (!validate_raw_texture(desc, &s_code, &t_code, &pal_bytes))
+        return -1;
+
+    int slot = reserve_texture_parts(desc->format, desc->flags, (uint8_t)s_code, (uint8_t)t_code,
+                                     desc->tex_bytes, (const uint8_t *)desc->palette, pal_bytes);
+    if (slot < 0)
+        return -1;
+    uint32_t idx_bytes = (desc->format == TEX_FMT_COMP4X4) ? (desc->tex_bytes / 2u) : 0u;
+    return push_upload_job(slot, placeholder_color, desc->texels, desc->idx,
+                           (const uint8_t *)desc->palette, idx_bytes);
 }
 
 bool f3d_backend_texture_ready(int slot)

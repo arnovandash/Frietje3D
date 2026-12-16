@@ -93,6 +93,11 @@ void f3d_backend_clear_textures(void);
 // Update a loaded texture's palette in VRAM (detaching safely if shared via dedup).
 bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_colors);
 
+// Update a loaded texture's palette in-place in VRAM even if shared via dedup
+// (updating all textures referencing that palette in O(1) without extra VRAM).
+// Fails if pal_colors * 2 does not match the resident palette byte size.
+bool f3d_backend_update_palette_shared(int slot, const uint16_t *palette, uint16_t pal_colors);
+
 // Configure which VRAM banks the texture manager may use (defaults after init:
 // F3D_VRAM_A for textures, F3D_VRAM_E for palettes). Resets texture pools.
 // Note: configure 3D texture banks before initializing a sub-screen console
@@ -109,6 +114,10 @@ void f3d_backend_free_texture(int slot);
 // untextured with `placeholder_color` (BGR555). `f3dt` must stay valid until
 // f3d_backend_texture_ready(slot) returns true. Returns slot >= 0, or -1.
 int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t placeholder_color);
+
+// Raw-pointer counterpart to f3d_backend_queue_texture (zero .f3dt wrapper).
+// `desc->texels`, `desc->idx`, and `desc->palette` must stay valid until ready.
+int f3d_backend_queue_texture_raw(const f3d_raw_texture *desc, uint16_t placeholder_color);
 
 // True if `slot` is loaded and ready for textured rendering.
 bool f3d_backend_texture_ready(int slot);
