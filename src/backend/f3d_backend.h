@@ -97,6 +97,11 @@ uint32_t f3d_backend_service_uploads(uint32_t max_bytes);
 
 f3d_tex_stats f3d_backend_tex_stats(void);
 
+// Bind a loaded texture slot directly to GX (`TEXIMAGE_PARAM` + `PLTT_BASE`).
+// Returns true if `slot` was valid and ready; otherwise binds untextured (0)
+// and returns false.
+bool f3d_backend_bind_texture(int slot);
+
 // Register a baked .f3dm mesh pack. The mesh, part and material tables go
 // into `perm`, the display lists are copied into `staging`, ready for DMA.
 // If `staging` is NULL, the pack must be 4-byte aligned, resident in RAM and

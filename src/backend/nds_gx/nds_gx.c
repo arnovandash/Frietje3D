@@ -964,6 +964,24 @@ static inline __attribute__((always_inline)) void send_material(const f3dm_mater
     last->valid = true;
 }
 
+bool f3d_backend_bind_texture(int slot)
+{
+    gx_flush_pending();
+    if (slot >= 0 && slot < GX_MAX_TEXTURES && gx_textures[slot].in_use && gx_textures[slot].ready) {
+        gx_textures[slot].drawn = true;
+        gx_textures[slot].last_used_frame = gx.frame_seq;
+        GX_CMD(GXCMD_TEXIMAGE_PARAM) = gx_textures[slot].teximage_param;
+        GX_CMD(GXCMD_PLTT_BASE) = gx_textures[slot].pltt_base;
+        gx.material.texture = slot;
+        gx.material.valid = true;
+        return true;
+    }
+    GX_CMD(GXCMD_TEXIMAGE_PARAM) = 0;
+    gx.material.texture = -1;
+    gx.material.valid = true;
+    return false;
+}
+
 // `texture` replaces the texture of every material, unless it is NULL.
 ITCM_CODE F3D_ARM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
 {
