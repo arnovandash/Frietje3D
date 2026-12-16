@@ -1,0 +1,146 @@
+# Frietje3D hardware benchmark, melonDS
+build                5d0ef98-dirty
+console              DS mode
+card                 melonDS DLDI driver
+pose.itcm.warm       26.55 us
+pose.itcm.coldI      26.55 us
+pose.itcm.coldID     26.55 us
+pose.arm.warm        31.92 us
+pose.arm.coldI       31.93 us
+pose.arm.coldID      31.92 us
+pose.thumb.warm      34.95 us
+pose.thumb.coldI     34.95 us
+pose.thumb.coldID    34.95 us
+cull.itcm.warm       8.10 us
+cull.itcm.coldI      8.10 us
+cull.itcm.coldID     8.10 us
+cull.arm.warm        9.17 us
+cull.arm.coldI       9.17 us
+cull.arm.coldID      9.17 us
+cull.thumb.warm      24.04 us
+cull.thumb.coldI     24.04 us
+cull.thumb.coldID    24.04 us
+portal.itcm.warm     18.90 us
+portal.itcm.coldI    18.90 us
+portal.itcm.coldID   18.90 us
+portal.arm.warm      21.34 us
+portal.arm.coldI     21.34 us
+portal.arm.coldID    21.34 us
+portal.thumb.warm    35.19 us
+portal.thumb.coldI   35.19 us
+portal.thumb.coldID  35.19 us
+div32.hw.warm        1.25 us
+div32.sw.warm        1.70 us
+div32.sw.coldI       1.70 us
+div64.hw.warm        1.76 us
+div64.sw.warm        7.86 us
+div64.sw.coldI       7.86 us
+sqrt32.hw.warm       0.91 us
+length.itcm.warm     3.58 us
+rd.main.burst        164.68 MB/s
+rd.main.word         0.07 us
+rd.dtcm.burst        170.73 MB/s
+rd.dtcm.word         0.06 us
+rd.vram.burst        52.28 MB/s
+rd.vram.word         0.17 us
+cp.main.memcpy       66.91 MB/s
+cp.main.burst        71.41 MB/s
+cp.main.dma          7.44 MB/s
+cp.vram.memcpy       35.71 MB/s
+cp.vram.burst        36.95 MB/s
+cp.vram.dma          42.35 MB/s
+cp.vram.check        ok
+feed.bytes           96008 B
+feed.cpu             5730.02 us
+feed.cpu.idle        5813.45 us
+feed.dma             1484.99 us
+feed.dma.idle        1569.07 us
+lap.tcm              1 %
+lap.tcm.feed         1509.34 us
+lap.cached           1 %
+lap.cached.feed      1501.46 us
+lap.miss             0 %
+lap.miss.feed        1485.35 us
+lap.engine           2 %
+lap.engine.feed      1519.66 us
+lap.ramcode          2 %
+lap.ramcode.feed     1519.99 us
+small.wait           2534.11 us
+small.overlap        2530.51 us
+small.overlap.cpu    2521.47 us
+small.culled         1659.31 us
+small.hwpolys        650
+small.errors         none
+medium.wait          1536.33 us
+medium.overlap       1431.61 us
+medium.overlap.cpu   1404.81 us
+medium.culled        625.61 us
+medium.hwpolys       795
+medium.errors        none
+large.wait           1242.48 us
+large.overlap        1170.34 us
+large.overlap.cpu    987.93 us
+large.culled         293.47 us
+large.hwpolys        756
+large.errors         none
+overlap.saves        3 %
+box.hardware         12.81 us
+box.hw.seen          32 of 64
+box.sphere           6.77 us
+box.sphere.seen      32 of 64
+lim.tri              2048
+lim.tri.hwp          2048
+lim.tri.hwv          6144
+lim.quad             1536
+lim.quad.hwp         1536
+lim.quad.hwv         6144
+lim.tristrip         2048
+lim.tristrip.hwp     2048
+lim.tristrip.hwv     2304
+lim.quadstrip        2048
+lim.quadstrip.hwp    2048
+lim.quadstrip.hwv    4352
+lim.quadclip         1536
+lim.quadclip.hwp     1536
+lim.quadclip.hwv     6144
+fill.flat.fail       none to 40
+fill.flat.tight      0 layers
+fill.flat.lead4      46 lines
+fill.textured.fail   none to 40
+fill.textured.tight  0 layers
+fill.textured.lead4  46 lines
+fill.blended.fail    none to 40
+fill.blended.tight   0 layers
+fill.blended.lead4   46 lines
+col.white.in         ok
+col.white.left       ok
+col.white.near       ok
+col.white-.in        ok
+col.white-.left      ok
+col.white-.near      ok
+col.grey30.in        ok
+col.grey30.left      ok
+col.grey30.near      ok
+col.orange.in        ok
+col.orange.left      ok
+col.orange.near      ok
+col.green.in         ok
+col.green.left       ok
+col.green.near       ok
+sd                   ok
+sd.write             5.92 MB/s
+sd.seq.4k            5.85 MB/s
+sd.seq.32k           5.94 MB/s
+sd.seq.256k          5.95 MB/s
+sd.rnd.4k.mean       786.70 us
+sd.rnd.4k.p95        881.48 us
+sd.rnd.4k.max        976.45 us
+sd.rnd.16k.mean      2842.74 us
+sd.rnd.16k.p95       2981.74 us
+sd.rnd.16k.max       3040.88 us
+sd.lookup            on
+sd.fast.4k.mean      705.39 us
+sd.fast.4k.p95       702.87 us
+sd.fast.4k.max       778.21 us
+slot2                none
+done                 yes

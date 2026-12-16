@@ -15,6 +15,7 @@ A small 3D engine for the Nintendo DS, written in C11 on BlocksDS. This is Miles
 | `src/backend/nds_gx/` | DS geometry engine backend: pipeline init, texture upload, display lists sent by DMA 3 to the GXFIFO |
 | `src/app/main.c` | Benchmark: grid and rotating lit cube on top, telemetry HUD on the bottom, fixed 30 Hz tick |
 | `tools/f3d_bake/f3d_bake.py` | Bakes `bench.f3dm` (GX display lists), `checker.f3dt` (texture and palette) and the sine table |
+| `bench/` | Hardware benchmark ROM, with [results from real consoles](bench/RESULTS.md) |
 | `tests/test_core.c` | Host test for the core |
 | `tests/verify_ipc.py` | Smoke test through the melonDS agent IPC |
 
@@ -24,6 +25,7 @@ A small 3D engine for the Nintendo DS, written in C11 on BlocksDS. This is Miles
 make            # needs BlocksDS (BLOCKSDS, WONDERFUL_TOOLCHAIN), names any missing path
 make docker     # bakes on the host, compiles in skylyrac/blocksds:slim-latest
 make host-test  # core tests with the host compiler
+make docker-bench  # hardware benchmark, frietje3d-bench.nds
 ```
 
 The result is `frietje3d.nds`. The core is compiled as strict `-std=c11`. The backend and app use `-std=gnu11`, because the libnds headers need GNU extensions.
@@ -38,6 +40,16 @@ A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes,
 
 - **Changing colours:** give a material a name in the baker, look up its number with `material_index`, and call `f3d_backend_set_material_color` at run time. Every mesh that uses it changes.
 - **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
+
+## Limits measured on a real DS
+
+melonDS is more generous than the hardware. Stay inside these, even if a scene looks right in the emulator:
+
+- At most 1,700 polygons per frame when drawn as quad strips, 1,536 as separate quads, 2,047 as triangles
+- Fewer than 9 full-screen layers of overdraw
+- Hot maths in ITCM, and no cache misses while DMA feeds the geometry engine
+
+The measurements are in [bench/RESULTS.md](bench/RESULTS.md).
 
 ## Controls
 

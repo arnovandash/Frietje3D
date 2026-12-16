@@ -5,6 +5,8 @@
 #   make bake        run the asset baker only
 #   make host-test   compile and run the core tests with the host compiler
 #   make verify      run the IPC smoke test against a running melonDS
+#   make bench       build the hardware benchmark, frietje3d-bench.nds
+#   make docker-bench  same, inside the Docker image
 #   make clean
 
 BLOCKSDS            ?= /opt/blocksds/core
@@ -55,7 +57,7 @@ STD_PLATFORM := -std=gnu11
 LDFLAGS  := $(ARCH) -L$(LIBNDS)/lib -Wl,-Map,$(MAP) \
             -Wl,--start-group -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
-.PHONY: all bake docker host-test verify clean check-toolchain
+.PHONY: all bake docker host-test verify clean check-toolchain bench bench-bake docker-bench
 
 all: $(ROM)
 
@@ -121,6 +123,55 @@ $(ROM): $(ELF)
 docker: bake
 	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make
 
+# --- hardware benchmark: the engine plus bench/, see bench/README.md ---
+BENCH_ROM   := $(NAME)-bench.nds
+BENCH_ELF   := $(BUILD)/$(NAME)-bench.elf
+BENCH_ID    ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
+BENCH_STAMP := $(BUILD)/.bench_baked
+BENCH_SRC   := $(wildcard bench/*.c)
+BENCH_ASSET := $(ASSETDIR)/spheres_f3dm.c $(ASSETDIR)/checker_f3dt.c
+BENCH_OBJS  := $(filter-out $(OBJDIR)/src/app/%,$(SOURCES:%.c=$(OBJDIR)/%.o)) \
+               $(BENCH_SRC:%.c=$(OBJDIR)/%.o) $(BENCH_ASSET:$(ASSETDIR)/%.c=$(OBJDIR)/assets/%.o)
+
+bench: $(BENCH_ROM)
+
+bench-bake: $(BAKE_STAMP) $(BENCH_STAMP)
+
+$(BENCH_STAMP): bench/bake_bench.py $(BAKER)
+	@echo "  BAKE    $<"
+	@$(PYTHON) $< $(ASSETDIR)
+	@touch $@
+
+$(ASSETDIR)/spheres.f3dm: $(BENCH_STAMP)
+
+$(ASSETDIR)/spheres_f3dm.c: $(ASSETDIR)/spheres.f3dm | check-toolchain
+	@echo "  BIN2C   $<"
+	@$(BIN2C) $< $(ASSETDIR)
+
+$(BENCH_OBJS): | check-toolchain $(BENCH_ASSET) $(BAKED_GEN)
+
+$(OBJDIR)/bench/%.o: bench/%.c
+	@echo "  CC      $<"
+	@mkdir -p $(@D)
+	@$(CC) $(STD_PLATFORM) $(CFLAGS) -Isrc -MMD -MP -c -o $@ $<
+
+# The build id is shown on screen, so this file is always rebuilt.
+$(OBJDIR)/bench/main.o: CFLAGS += -DBENCH_ID='"$(BENCH_ID)"'
+$(OBJDIR)/bench/main.o: FORCE
+FORCE:
+
+$(BENCH_ELF): $(BENCH_OBJS)
+	@echo "  LD      $@"
+	@$(CC) -o $@ $(BENCH_OBJS) $(LDFLAGS:$(MAP)=$(BENCH_ELF:.elf=.map))
+
+$(BENCH_ROM): $(BENCH_ELF)
+	@echo "  NDSTOOL $@"
+	@$(NDSTOOL) -c $@ -7 $(ARM7ELF) -9 $< -b $(BLOCKSDS)/sys/icon.gif \
+		"Frietje3D;Hardware benchmark;Atlas Labs"
+
+docker-bench: bench-bake
+	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make bench BENCH_ID=$(BENCH_ID)
+
 # --- host-side checks ---
 host-test: $(BAKE_STAMP)
 	@$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Isrc/core -I$(GENDIR) \
@@ -131,6 +182,6 @@ verify:
 	$(PYTHON) tests/verify_ipc.py --elf $(ELF)
 
 clean:
-	rm -rf $(BUILD) $(ROM)
+	rm -rf $(BUILD) $(ROM) $(BENCH_ROM)
 
--include $(DEPS)
+-include $(DEPS) $(BENCH_OBJS:.o=.d)
