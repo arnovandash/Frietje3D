@@ -1058,6 +1058,36 @@ void f3d_backend_configure(const f3d_render_config *config)
     gx.hw_counts = !config->skip_hw_counts;
 }
 
+void f3d_backend_set_fog(const f3d_fog_config *config)
+{
+    uint16_t ctrl = REG_F3D_DISP3DCNT & (uint16_t)~(D3D_ACK_UNDERFLOW | D3D_ACK_OVERFLOW |
+                                                    D3D_FOG_ENABLE | D3D_FOG_SHIFT_MASK);
+    if (config == NULL || !config->enable) {
+        REG_F3D_DISP3DCNT = ctrl;
+        return;
+    }
+
+    uint32_t alpha = (uint32_t)(config->alpha & 0x1Fu);
+    REG_F3D_FOG_COLOR = (config->color & 0x7FFFu) | (alpha << 16);
+    REG_F3D_FOG_OFFSET = config->offset & 0x7FFFu;
+
+    uint32_t max_d = (config->max_density == 0 || config->max_density > 127u)
+                         ? 127u
+                         : config->max_density;
+    for (int w = 0; w < 8; w++) {
+        uint32_t packed = 0;
+        for (int k = 0; k < 4; k++) {
+            uint32_t i = (uint32_t)(w * 4 + k);
+            uint32_t d = (config->curve == F3D_FOG_EXP)
+                             ? (max_d * i * i) / (31u * 31u)
+                             : (max_d * i) / 31u;
+            packed |= (d & 0x7Fu) << (k * 8);
+        }
+        REG_F3D_FOG_TABLE[w] = packed;
+    }
+    REG_F3D_DISP3DCNT = ctrl | D3D_FOG_ENABLE | D3D_FOG_SHIFT(config->shift);
+}
+
 void f3d_backend_set_viewport(int x, int y, int width, int height)
 {
     gx_flush_pending();

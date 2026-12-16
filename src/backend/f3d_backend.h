@@ -63,6 +63,21 @@ typedef struct {
                             // hw_polys and hw_verts stay 0
 } f3d_render_config;
 
+typedef enum {
+    F3D_FOG_LINEAR = 0,
+    F3D_FOG_EXP = 1,
+} f3d_fog_curve;
+
+typedef struct {
+    bool enable;
+    uint16_t color;      // BGR555
+    uint8_t alpha;       // 0..31 (0 = transparent clear, 31 = opaque)
+    uint8_t shift;       // 0..15 (depth step = 0x400 >> shift)
+    uint16_t offset;     // 0..0x7FFF (15-bit Z/W start depth)
+    uint8_t max_density; // 0..127 (0 defaults to 127)
+    f3d_fog_curve curve;
+} f3d_fog_config;
+
 // Bring up the 3D pipeline: power, display mode, depth buffer, viewport.
 void f3d_backend_init(void);
 
@@ -168,6 +183,10 @@ void f3d_backend_end_frame(void);
 // after init; the clear takes effect for the next frame, the depth mode for
 // the next swap.
 void f3d_backend_configure(const f3d_render_config *config);
+
+// Configure hardware distance fog (only affects polygons baked with POLY_FOG).
+// Passing NULL or enable=false disables fog.
+void f3d_backend_set_fog(const f3d_fog_config *config);
 
 // Pixels, top-left origin. Stays until changed.
 void f3d_backend_set_viewport(int x, int y, int width, int height);
