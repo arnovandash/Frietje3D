@@ -14,8 +14,8 @@
 #include "f3d_vram_alloc.h"
 #include "nds_gx_regs.h"
 
-#define GX_MAX_TEXTURES 64
-#define GX_UPLOAD_QUEUE_CAP 32
+#define GX_MAX_TEXTURES 128
+#define GX_UPLOAD_QUEUE_CAP 64
 #define GX_UPLOAD_CHUNK_BYTES 2048
 #define CACHE_LINE 32
 
@@ -97,7 +97,7 @@ typedef struct {
     uint32_t last_used_frame;
     int8_t tex_bank;
     int8_t pal_bank;
-    int8_t pal_entry;
+    int16_t pal_entry;
     uint16_t placeholder_color;
     bool in_use;
     bool ready;
@@ -109,7 +109,7 @@ typedef struct {
     uint32_t tex_bytes;
     uint32_t reclaim_at;
     int8_t tex_bank;
-    int8_t pal_entry;
+    int16_t pal_entry;
 } gx_retired_vram;
 
 typedef struct {
@@ -462,14 +462,14 @@ static int reserve_texture(const uint8_t *f3dt, uint32_t size, f3dt_header *out_
         return -1;
 
     int8_t pal_bank = -1;
-    int8_t pal_entry = -1;
+    int16_t pal_entry = -1;
     uint32_t pal_at = 0;
     uint32_t own_pal_bytes = 0;
     if (pal_bytes > 0) {
         uint32_t pal_align = (h.format == TEX_FMT_PAL4) ? 8u : 16u;
         uint64_t ha = 0, hb = 0;
         hash_palette(f3dt + h.pal_offset, pal_bytes, &ha, &hb);
-        for (int8_t i = 0; i < GX_MAX_TEXTURES; i++) {
+        for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
             gx_palette *e = &gx_palettes[i];
             if (e->ref_count > 0 && e->ready && e->pal_bytes == pal_bytes && e->hash_a == ha &&
                 e->hash_b == hb && (e->pal_offset & (pal_align - 1u)) == 0) {
@@ -482,7 +482,7 @@ static int reserve_texture(const uint8_t *f3dt, uint32_t size, f3dt_header *out_
             }
         }
         if (pal_entry < 0) {
-            for (int8_t i = 0; i < GX_MAX_TEXTURES; i++) {
+            for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
                 if (gx_palettes[i].ref_count == 0) {
                     pal_entry = i;
                     break;
@@ -565,7 +565,7 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size)
 }
 
 static void release_texture_vram(int8_t tex_bank, uint32_t tex_offset, uint32_t tex_bytes,
-                                 int8_t pal_entry)
+                                 int16_t pal_entry)
 {
     if (tex_bank >= 0 && tex_bytes > 0)
         f3d_vram_pool_free(&gx_tex_pools[tex_bank], tex_offset, tex_bytes);
