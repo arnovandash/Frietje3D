@@ -1,0 +1,173 @@
+# Frietje3D hardware benchmark
+build                tex2
+console              DS mode
+card                 Acekard AK2 (v2)
+# maths and caches
+pose.itcm.warm       10.65 us
+pose.itcm.coldI      11.32 us
+pose.itcm.coldID     13.86 us
+pose.arm.warm        10.94 us
+pose.arm.coldI       24.51 us
+pose.arm.coldID      27.23 us
+pose.thumb.warm      24.90 us
+pose.thumb.coldI     39.43 us
+pose.thumb.coldID    42.67 us
+cull.itcm.warm       7.39 us
+cull.itcm.coldI      7.95 us
+cull.itcm.coldID     13.26 us
+cull.arm.warm        7.36 us
+cull.arm.coldI       20.89 us
+cull.arm.coldID      27.33 us
+cull.thumb.warm      21.41 us
+cull.thumb.coldI     38.48 us
+cull.thumb.coldID    44.74 us
+portal.itcm.warm     18.72 us
+portal.itcm.coldI    19.29 us
+portal.itcm.coldID   23.32 us
+portal.arm.warm      18.69 us
+portal.arm.coldI     31.53 us
+portal.arm.coldID    36.48 us
+portal.thumb.warm    36.45 us
+portal.thumb.coldI   50.09 us
+portal.thumb.coldID  55.91 us
+div32.hw.warm        1.36 us
+div32.sw.warm        1.45 us
+div32.sw.coldI       8.55 us
+div64.hw.warm        1.87 us
+div64.sw.warm        9.36 us
+div64.sw.coldI       21.44 us
+sqrt32.hw.warm       1.15 us
+length.itcm.warm     2.79 us
+# memory
+rd.main.burst        42.84 MB/s
+rd.main.word         0.68 us
+rd.dtcm.burst        144.19 MB/s
+rd.dtcm.word         0.12 us
+rd.vram.burst        51.03 MB/s
+rd.vram.word         0.23 us
+cp.main.memcpy       20.40 MB/s
+cp.main.burst        20.41 MB/s
+cp.main.dma          7.44 MB/s
+cp.vram.memcpy       21.64 MB/s
+cp.vram.burst        22.09 MB/s
+cp.vram.dma          42.34 MB/s
+cp.vram.check        ok
+# feeding the 3D hardware
+feed.bytes           96008 B
+feed.cpu             6985.65 us
+feed.cpu.idle        7102.14 us
+feed.dma             1492.39 us
+feed.dma.idle        1597.87 us
+lap.tcm              29 %
+lap.tcm.feed         1502.92 us
+lap.cached           37 %
+lap.cached.feed      1518.38 us
+lap.miss             4 %
+lap.miss.feed        1535.92 us
+lap.engine           45 %
+lap.engine.feed      1510.83 us
+lap.ramcode          54 %
+lap.ramcode.feed     1516.41 us
+# engine scenes
+small.wait           1584.06 us
+small.overlap        1335.27 us
+small.overlap.cpu    1281.12 us
+small.culled         826.71 us
+small.hwpolys        650
+small.errors         none
+medium.wait          1463.88 us
+medium.overlap       1465.99 us
+medium.overlap.cpu   1363.11 us
+medium.culled        322.10 us
+medium.hwpolys       795
+medium.errors        none
+large.wait           1332.51 us
+large.overlap        1335.12 us
+large.overlap.cpu    1102.54 us
+large.culled         168.40 us
+large.hwpolys        756
+large.errors         none
+overlap.saves        5 %
+# box test
+box.hardware         11.75 us
+box.hw.seen          32 of 64
+box.sphere           7.24 us
+box.sphere.seen      32 of 64
+# polygon limits
+lim.tri              2047
+lim.tri.hwp          2047
+lim.tri.hwv          6141
+lim.quad             1536
+lim.quad.hwp         1536
+lim.quad.hwv         6144
+lim.tristrip         2047
+lim.tristrip.hwp     2047
+lim.tristrip.hwv     2303
+lim.quadstrip        1706
+lim.quadstrip.hwp    1706
+lim.quadstrip.hwv    3626
+lim.quadclip         1536
+lim.quadclip.hwp     1536
+lim.quadclip.hwv     6144
+# fill rate
+fill.flat.fail       10 layers
+fill.flat.tight      9 layers
+fill.flat.lead4      46 lines
+fill.textured.fail   10 layers
+fill.textured.tight  9 layers
+fill.textured.lead4  46 lines
+fill.blended.fail    10 layers
+fill.blended.tight   9 layers
+fill.blended.lead4   46 lines
+# clipped colours
+col.white.in         ok
+col.white.left       ok
+col.white.near       ok
+col.white-.in        ok
+col.white-.left      ok
+col.white-.near      ok
+col.grey30.in        ok
+col.grey30.left      ok
+col.grey30.near      ok
+col.orange.in        ok
+col.orange.left      ok
+col.orange.near      ok
+col.green.in         ok
+col.green.left       ok
+col.green.near       ok
+# textures
+tex.placeholder      ok
+tex.window           ok
+tex.queue            ok
+tex.queue.vbl        7 vbl
+tex.4x4.draw         ok
+tex.multibank        ok
+tex.pal.dedup        ok
+tex.free             ok
+# SD card
+sd                   ok
+sd.write             0.24 MB/s
+sd.seq.4k            0.23 MB/s
+sd.seq.32k           1.33 MB/s
+sd.seq.256k          1.49 MB/s
+sd.rnd.4k.mean       16711.97 us
+sd.rnd.4k.p95        16717.32 us
+sd.rnd.4k.max        16719.76 us
+sd.rnd.16k.mean      20214.71 us
+sd.rnd.16k.p95       50141.96 us
+sd.rnd.16k.max       66860.00 us
+sd.lookup            on
+sd.fast.4k.mean      16696.99 us
+sd.fast.4k.p95       16717.38 us
+sd.fast.4k.max       16717.82 us
+# Slot-2 memory
+slot2                DS Memory Expansion Pak
+slot2.size           8192 KB
+slot2.check          ok
+slot2.write          8.09 MB/s
+rd.slot2.burst       10.21 MB/s
+rd.slot2.word        0.65 us
+slot2.dma.check      ok
+slot2.to.main.dma    9.49 MB/s
+slot2.to.vram.dma    10.30 MB/s
+done                 yes

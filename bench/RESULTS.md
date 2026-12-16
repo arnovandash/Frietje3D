@@ -10,6 +10,7 @@ Measured on 2026-12-16 with engine commit `5d0ef98`, on three Nintendo DS consol
 | `bench_04.txt` | Console 3, 8 MB memory pak |
 | `bench_05.txt` | Console 1, 8 MB memory pak — optimisation pass 1 (`opt2`) |
 | `bench_06.txt` | Console 1, 8 MB memory pak — texture manager & 4×4 hardware test (`tex1`) |
+| `bench_07.txt` | Console 1, 8 MB memory pak — palette deduplication hardware test (`tex2`) |
 | `melonds.txt` | Emulator baseline |
 
 Apart from the SD card lines, the four console runs agree closely, so one console is enough for future runs.
@@ -49,7 +50,7 @@ Compared `bench_05.txt` (`opt2`) against `bench_02.txt` (`5d0ef98-dirty`) on Con
 
 All scenes reported `errors: none` and all clipped-colour checks passed (`ok`).
 
-In `bench_06.txt` (`tex1`), all 7 texture/VRAM hardware checks passed on Console 1 (`tex.placeholder`, `tex.window`, `tex.queue` over 7 VBlanks, `tex.4x4.draw`, `tex.multibank` spill > 128 KB, and `tex.free`), with zero frame-time regression (`small.overlap` 1338.59 us).
+In `bench_06.txt` (`tex1`) and `bench_07.txt` (`tex2`), all texture/VRAM hardware checks passed on Console 1 (`tex.placeholder`, `tex.window`, `tex.queue` over 7 VBlanks, `tex.4x4.draw`, `tex.multibank` spill > 128 KB, `tex.pal.dedup`, and `tex.free`), with zero frame-time regression (`small.overlap` 1335.27 us).
 
 ## Hardware limits
 

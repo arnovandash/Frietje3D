@@ -688,11 +688,14 @@ void test_textures(void)
     slots[35] = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
     if (slots[35] >= 0)
         loaded++;
-    uint32_t peak_tex = f3d_backend_tex_stats().tex_vram_used;
+    f3d_tex_stats mid = f3d_backend_tex_stats();
+    uint32_t peak_tex = mid.tex_vram_used;
+    bool dedup_ok = mid.pal_dedup_hits == 34 && mid.pal_vram_used == 40;
     for (int i = 0; i < 36; i++)
         f3d_backend_free_texture(slots[i]);
     f3d_tex_stats after_free = f3d_backend_tex_stats();
     put_text("tex.multibank", (loaded == 36 && peak_tex > 128u * 1024u) ? "ok" : "fail");
+    put_text("tex.pal.dedup", dedup_ok ? "ok" : "fail");
     put_text("tex.free",
              (after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0) ? "ok" : "fail");
 
@@ -703,7 +706,7 @@ void test_textures(void)
 
     bool all_ok = queued_ok && ph_drawn > 0 && ph_wrong == 0 && early_bytes == 0 &&
                   late_before == 1 && queue_ok && tx_drawn > 0 && tx_good == tx_drawn &&
-                  tx_red == 0 && loaded == 36 && peak_tex > 128u * 1024u &&
+                  tx_red == 0 && loaded == 36 && peak_tex > 128u * 1024u && dedup_ok &&
                   after_free.tex_vram_used == 0 && after_free.pal_vram_used == 0;
     summary("Textures: %s (%d vbl, %lu KB)", all_ok ? "ok" : "FAIL", vbl,
             (unsigned long)(peak_tex / 1024u));

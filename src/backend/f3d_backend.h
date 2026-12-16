@@ -52,6 +52,7 @@ typedef struct {
     uint32_t late_uploads;  // service_uploads calls made outside the safe scanline window
     uint32_t tex_vram_used; // bytes currently allocated across enabled texture banks
     uint32_t pal_vram_used; // bytes currently allocated across enabled palette banks
+    uint32_t pal_dedup_hits; // textures that reused a resident palette
 } f3d_tex_stats;
 
 typedef struct {
@@ -71,6 +72,8 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
 
 // Configure which VRAM banks the texture manager may use (defaults after init:
 // F3D_VRAM_A for textures, F3D_VRAM_E for palettes). Resets texture pools.
+// Note: configure 3D texture banks before initializing a sub-screen console
+// (use Bank H for the console so Bank C can serve as a 3D texture slot).
 void f3d_backend_set_vram_banks(uint8_t tex_banks, uint8_t pal_banks);
 
 // Release a texture slot and return its VRAM blocks to the pools.
