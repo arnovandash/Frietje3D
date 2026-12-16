@@ -515,8 +515,9 @@ static int reserve_texture(const uint8_t *f3dt, uint32_t size, f3dt_header *out_
 
     uint32_t pal_shift = (h.format == TEX_FMT_PAL4) ? 3u : 4u;
     gx_texture *t = &gx_textures[slot];
-    t->teximage_param = (tex_at >> 3) | ((uint32_t)h.s_size << 20) |
-                        ((uint32_t)h.t_size << 23) | ((uint32_t)h.format << 26);
+    t->teximage_param = (tex_at >> 3) | ((uint32_t)(h.flags & 0x03u) << 16) |
+                        ((uint32_t)h.s_size << 20) | ((uint32_t)h.t_size << 23) |
+                        ((uint32_t)h.format << 26);
     t->pltt_base = pal_at >> pal_shift;
     t->tex_offset = tex_at;
     t->tex_bytes = h.tex_bytes;

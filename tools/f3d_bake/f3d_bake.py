@@ -444,7 +444,7 @@ def encode_tex4x4(rgb15_pixels, width, height):
     return bytes(texels), bytes(idx_bytes), palette
 
 
-def build_f3dt(texels, palette, width, height, fmt, idx=b""):
+def build_f3dt(texels, palette, width, height, fmt, idx=b"", flags=0):
     header_size = 32
     tex = texels + b"\0" * (-len(texels) % 4)
     idx_padded = idx + b"\0" * (-len(idx) % 4) if fmt == GX_TEXFMT_COMP4X4 else b""
@@ -453,7 +453,7 @@ def build_f3dt(texels, palette, width, height, fmt, idx=b""):
     tex_offset = header_size
     pal_offset = tex_offset + len(tex) + len(idx_padded)
     file_size = pal_offset + len(pal)
-    header = struct.pack("<4sHBBHHIIIHBBI", b"F3DT", F3DT_VERSION, fmt, 0,
+    header = struct.pack("<4sHBBHHIIIHBBI", b"F3DT", F3DT_VERSION, fmt, flags & 0xFF,
                          width, height, tex_offset, len(texels), pal_offset,
                          len(palette), gx_size_code(width), gx_size_code(height),
                          file_size)
