@@ -91,6 +91,7 @@ GX_PARAM_COUNT = {
     GX_BEGIN_VTXS: 1,
 }
 
+GX_PRIM_TRIANGLES = 0
 GX_PRIM_QUADS = 1
 
 # DIF_AMB bit: the diffuse colour is also the current vertex colour
@@ -100,7 +101,14 @@ DIF_VERTEX_COLOR = 1 << 15
 POLY_LIGHT0 = 1 << 0
 POLY_BACK = 1 << 6
 POLY_FRONT = 1 << 7
+POLY_DEPTH_EQUAL = 1 << 14
+POLY_FOG = 1 << 15
 POLY_ALPHA_OPAQUE = 31 << 16
+
+# .f3dt flags (wired to TEXIMAGE_PARAM bits 16, 17, 29)
+TEX_REPEAT_S = 1 << 0
+TEX_REPEAT_T = 1 << 1
+TEX_COLOR0_TRANSPARENT = 1 << 2
 
 GX_TEXFMT_PAL4 = 2
 GX_TEXFMT_PAL16 = 3
@@ -158,6 +166,12 @@ class DisplayList:
         """s, t in texels (12.4 fixed point on the wire)."""
         self.cmd(GX_TEXCOORD, ((s * 16) & 0xFFFF) | (((t * 16) & 0xFFFF) << 16))
 
+    def texcoord_f(self, s, t):
+        """s, t in fractional texels (rounded to 12.4 fixed point)."""
+        si = int(round(s * 16)) & 0xFFFF
+        ti = int(round(t * 16)) & 0xFFFF
+        self.cmd(GX_TEXCOORD, si | (ti << 16))
+
     def vertex(self, x, y, z):
         raw = v16(x), v16(y), v16(z)
         if (raw[0] & 0x3F) == 0 and (raw[1] & 0x3F) == 0 and (raw[2] & 0x3F) == 0:
@@ -176,6 +190,12 @@ class DisplayList:
         self._last_raw = raw
         self.points.append(tuple(c - 0x10000 if c & 0x8000 else c for c in raw))
         self.verts += 1
+
+    def begin_triangles(self):
+        self.cmd(GX_BEGIN_VTXS, GX_PRIM_TRIANGLES)
+
+    def tri_done(self):
+        self.polys += 1
 
     def begin_quads(self):
         self.cmd(GX_BEGIN_VTXS, GX_PRIM_QUADS)

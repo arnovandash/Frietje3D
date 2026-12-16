@@ -12,8 +12,8 @@
 
 #include <stdbool.h>
 
-#include "arena.h"
-#include "camera.h"
+#include "f3d_arena.h"
+#include "f3d_camera.h"
 
 #if !defined(F3D_TARGET_NDS) && !defined(F3D_TARGET_GBA)
 #error "No backend selected: define F3D_TARGET_NDS or F3D_TARGET_GBA"
@@ -66,9 +66,32 @@ typedef struct {
 // Bring up the 3D pipeline: power, display mode, depth buffer, viewport.
 void f3d_backend_init(void);
 
+// Descriptor for f3d_backend_load_texture_raw (zero .f3dt header/scratch copy).
+typedef struct {
+    const uint8_t *texels;
+    const uint8_t *idx;      // 4x4 palette index data (format == 5 only), else NULL
+    const uint16_t *palette; // BGR555 palette, or NULL if pal_colors == 0
+    uint32_t tex_bytes;
+    uint16_t pal_colors;
+    uint16_t width;          // power of two in 8..1024
+    uint16_t height;         // power of two in 8..1024
+    uint8_t format;          // 2=PAL4, 3=PAL16, 4=PAL256, 5=COMP4X4
+    uint8_t flags;           // bit 0=REPEAT_S, bit 1=REPEAT_T, bit 2=COLOR0_TRANSPARENT
+} f3d_raw_texture;
+
 // Upload a baked .f3dt texture and its palette to video memory.
 // Returns a texture slot (>= 0), or -1 if the data is invalid or does not fit.
 int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
+
+// Upload a texture directly from raw pixel/index/palette pointers without a .f3dt wrapper.
+int f3d_backend_load_texture_raw(const f3d_raw_texture *desc);
+
+// Free all textures, clear the upload queue and palette cache, and reset VRAM pools
+// while keeping the current bank selection from f3d_backend_set_vram_banks().
+void f3d_backend_clear_textures(void);
+
+// Update a loaded texture's palette in VRAM (detaching safely if shared via dedup).
+bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_colors);
 
 // Configure which VRAM banks the texture manager may use (defaults after init:
 // F3D_VRAM_A for textures, F3D_VRAM_E for palettes). Resets texture pools.

@@ -402,6 +402,109 @@ static void hash_palette(const uint8_t *data, uint32_t len, uint64_t *ha, uint64
     *hb = b;
 }
 
+static int reserve_texture_parts(uint8_t format, uint8_t flags, uint8_t s_size, uint8_t t_size,
+                                 uint32_t tex_bytes, const uint8_t *pal_src, uint32_t pal_bytes)
+{
+    int slot = -1;
+    for (int i = 0; i < GX_MAX_TEXTURES; i++) {
+        if (!gx_textures[i].in_use) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+        return -1;
+
+    // 4x4 texels must sit in Bank A or C so Bank B mirrors their palette indices.
+    // Paletted textures prefer Bank D first to leave A & C free for 4x4.
+    static const int8_t order_4x4[2] = { TEX_BANK_A, TEX_BANK_C };
+    static const int8_t order_pal[3] = { TEX_BANK_D, TEX_BANK_A, TEX_BANK_C };
+    const int8_t *tex_order = (format == TEX_FMT_COMP4X4) ? order_4x4 : order_pal;
+    int tex_tries = (format == TEX_FMT_COMP4X4) ? 2 : 3;
+
+    int8_t tex_bank = -1;
+    uint32_t tex_at = 0;
+    for (int i = 0; i < tex_tries; i++) {
+        int8_t b = tex_order[i];
+        if (f3d_vram_pool_alloc(&gx_tex_pools[b], tex_bytes, 8u, &tex_at)) {
+            tex_bank = b;
+            break;
+        }
+    }
+    if (tex_bank < 0)
+        return -1;
+
+    int8_t pal_bank = -1;
+    int16_t pal_entry = -1;
+    uint32_t pal_at = 0;
+    uint32_t own_pal_bytes = 0;
+    if (pal_bytes > 0) {
+        uint32_t pal_align = (format == TEX_FMT_PAL4) ? 8u : 16u;
+        uint64_t ha = 0, hb = 0;
+        hash_palette(pal_src, pal_bytes, &ha, &hb);
+        for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
+            gx_palette *e = &gx_palettes[i];
+            if (e->ref_count > 0 && e->ready && e->pal_bytes == pal_bytes && e->hash_a == ha &&
+                e->hash_b == hb && (e->pal_offset & (pal_align - 1u)) == 0) {
+                e->ref_count++;
+                gx.pal_dedup_hits++;
+                pal_entry = i;
+                pal_bank = e->pal_bank;
+                pal_at = e->pal_offset;
+                break;
+            }
+        }
+        if (pal_entry < 0) {
+            for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
+                if (gx_palettes[i].ref_count == 0) {
+                    pal_entry = i;
+                    break;
+                }
+            }
+            if (pal_entry >= 0) {
+                for (int8_t b = 0; b < PAL_BANK_COUNT; b++) {
+                    if (f3d_vram_pool_alloc(&gx_pal_pools[b], pal_bytes, pal_align, &pal_at)) {
+                        pal_bank = b;
+                        break;
+                    }
+                }
+            }
+            if (pal_bank < 0) {
+                f3d_vram_pool_free(&gx_tex_pools[tex_bank], tex_at, tex_bytes);
+                return -1;
+            }
+            gx_palettes[pal_entry] = (gx_palette){
+                .hash_a = ha,
+                .hash_b = hb,
+                .pal_offset = pal_at,
+                .pal_bytes = pal_bytes,
+                .pal_bank = pal_bank,
+                .ref_count = 1,
+                .ready = false,
+            };
+            own_pal_bytes = pal_bytes;
+        }
+    }
+
+    uint32_t pal_shift = (format == TEX_FMT_PAL4) ? 3u : 4u;
+    gx_texture *t = &gx_textures[slot];
+    t->teximage_param = (tex_at >> 3) | ((uint32_t)(flags & 0x03u) << 16) |
+                        ((uint32_t)s_size << 20) | ((uint32_t)t_size << 23) |
+                        ((uint32_t)format << 26) | ((uint32_t)((flags >> 2) & 1u) << 29);
+    t->pltt_base = pal_at >> pal_shift;
+    t->tex_offset = tex_at;
+    t->tex_bytes = tex_bytes;
+    t->pal_offset = pal_at;
+    t->pal_bytes = own_pal_bytes;
+    t->tex_bank = tex_bank;
+    t->pal_bank = pal_bank;
+    t->pal_entry = pal_entry;
+    t->placeholder_color = 0;
+    t->in_use = true;
+    t->ready = false;
+    return slot;
+}
+
 static int reserve_texture(const uint8_t *f3dt, uint32_t size, f3dt_header *out_h,
                            uint32_t *out_idx_off, uint32_t *out_idx_bytes)
 {
@@ -432,103 +535,10 @@ static int reserve_texture(const uint8_t *f3dt, uint32_t size, f3dt_header *out_
     if (h.pal_offset > h.file_size || pal_bytes > h.file_size - h.pal_offset)
         return -1;
 
-    int slot = -1;
-    for (int i = 0; i < GX_MAX_TEXTURES; i++) {
-        if (!gx_textures[i].in_use) {
-            slot = i;
-            break;
-        }
-    }
+    int slot = reserve_texture_parts(h.format, h.flags, h.s_size, h.t_size, h.tex_bytes,
+                                     f3dt + h.pal_offset, pal_bytes);
     if (slot < 0)
         return -1;
-
-    // 4x4 texels must sit in Bank A or C so Bank B mirrors their palette indices.
-    // Paletted textures prefer Bank D first to leave A & C free for 4x4.
-    static const int8_t order_4x4[2] = { TEX_BANK_A, TEX_BANK_C };
-    static const int8_t order_pal[3] = { TEX_BANK_D, TEX_BANK_A, TEX_BANK_C };
-    const int8_t *tex_order = (h.format == TEX_FMT_COMP4X4) ? order_4x4 : order_pal;
-    int tex_tries = (h.format == TEX_FMT_COMP4X4) ? 2 : 3;
-
-    int8_t tex_bank = -1;
-    uint32_t tex_at = 0;
-    for (int i = 0; i < tex_tries; i++) {
-        int8_t b = tex_order[i];
-        if (f3d_vram_pool_alloc(&gx_tex_pools[b], h.tex_bytes, 8u, &tex_at)) {
-            tex_bank = b;
-            break;
-        }
-    }
-    if (tex_bank < 0)
-        return -1;
-
-    int8_t pal_bank = -1;
-    int16_t pal_entry = -1;
-    uint32_t pal_at = 0;
-    uint32_t own_pal_bytes = 0;
-    if (pal_bytes > 0) {
-        uint32_t pal_align = (h.format == TEX_FMT_PAL4) ? 8u : 16u;
-        uint64_t ha = 0, hb = 0;
-        hash_palette(f3dt + h.pal_offset, pal_bytes, &ha, &hb);
-        for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
-            gx_palette *e = &gx_palettes[i];
-            if (e->ref_count > 0 && e->ready && e->pal_bytes == pal_bytes && e->hash_a == ha &&
-                e->hash_b == hb && (e->pal_offset & (pal_align - 1u)) == 0) {
-                e->ref_count++;
-                gx.pal_dedup_hits++;
-                pal_entry = i;
-                pal_bank = e->pal_bank;
-                pal_at = e->pal_offset;
-                break;
-            }
-        }
-        if (pal_entry < 0) {
-            for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
-                if (gx_palettes[i].ref_count == 0) {
-                    pal_entry = i;
-                    break;
-                }
-            }
-            if (pal_entry >= 0) {
-                for (int8_t b = 0; b < PAL_BANK_COUNT; b++) {
-                    if (f3d_vram_pool_alloc(&gx_pal_pools[b], pal_bytes, pal_align, &pal_at)) {
-                        pal_bank = b;
-                        break;
-                    }
-                }
-            }
-            if (pal_bank < 0) {
-                f3d_vram_pool_free(&gx_tex_pools[tex_bank], tex_at, h.tex_bytes);
-                return -1;
-            }
-            gx_palettes[pal_entry] = (gx_palette){
-                .hash_a = ha,
-                .hash_b = hb,
-                .pal_offset = pal_at,
-                .pal_bytes = pal_bytes,
-                .pal_bank = pal_bank,
-                .ref_count = 1,
-                .ready = false,
-            };
-            own_pal_bytes = pal_bytes;
-        }
-    }
-
-    uint32_t pal_shift = (h.format == TEX_FMT_PAL4) ? 3u : 4u;
-    gx_texture *t = &gx_textures[slot];
-    t->teximage_param = (tex_at >> 3) | ((uint32_t)(h.flags & 0x03u) << 16) |
-                        ((uint32_t)h.s_size << 20) | ((uint32_t)h.t_size << 23) |
-                        ((uint32_t)h.format << 26) | ((uint32_t)((h.flags >> 2) & 1u) << 29);
-    t->pltt_base = pal_at >> pal_shift;
-    t->tex_offset = tex_at;
-    t->tex_bytes = h.tex_bytes;
-    t->pal_offset = pal_at;
-    t->pal_bytes = own_pal_bytes;
-    t->tex_bank = tex_bank;
-    t->pal_bank = pal_bank;
-    t->pal_entry = pal_entry;
-    t->placeholder_color = 0;
-    t->in_use = true;
-    t->ready = false;
 
     *out_h = h;
     *out_idx_off = idx_off;
@@ -562,6 +572,142 @@ int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size)
     }
     t->ready = true;
     return slot;
+}
+
+static int gx_dim_code(uint16_t px)
+{
+    for (int code = 0; code <= 7; code++) {
+        if (px == (uint16_t)(8u << code))
+            return code;
+    }
+    return -1;
+}
+
+int f3d_backend_load_texture_raw(const f3d_raw_texture *desc)
+{
+    if (desc == NULL || desc->texels == NULL || desc->tex_bytes == 0)
+        return -1;
+    if (desc->format < TEX_FMT_PAL4 || desc->format > TEX_FMT_COMP4X4)
+        return -1;
+    int s_code = gx_dim_code(desc->width);
+    int t_code = gx_dim_code(desc->height);
+    if (s_code < 0 || t_code < 0)
+        return -1;
+    if (desc->format == TEX_FMT_COMP4X4 &&
+        ((gx.tex_banks & F3D_VRAM_B) == 0 || desc->idx == NULL || (desc->tex_bytes & 3u) != 0))
+        return -1;
+    uint32_t pal_bytes = (uint32_t)desc->pal_colors * 2u;
+    if (pal_bytes > 0 && desc->palette == NULL)
+        return -1;
+
+    int slot = reserve_texture_parts(desc->format, desc->flags, (uint8_t)s_code, (uint8_t)t_code,
+                                     desc->tex_bytes, (const uint8_t *)desc->palette, pal_bytes);
+    if (slot < 0)
+        return -1;
+
+    gx_texture *t = &gx_textures[slot];
+    copy_tex_chunk(t->tex_bank, t->tex_offset - tex_bank_base[t->tex_bank], desc->texels,
+                   t->tex_bytes);
+    if (desc->format == TEX_FMT_COMP4X4)
+        copy_idx_chunk(calc_idx_bank_off(t), desc->idx, t->tex_bytes / 2u);
+    if (t->pal_bytes > 0) {
+        copy_pal_chunk(t->pal_bank, t->pal_offset - pal_bank_base[t->pal_bank],
+                       (const uint8_t *)desc->palette, t->pal_bytes);
+        gx_palettes[t->pal_entry].ready = true;
+    }
+    t->ready = true;
+    return slot;
+}
+
+void f3d_backend_clear_textures(void)
+{
+    f3d_backend_set_vram_banks(gx.tex_banks, gx.pal_banks);
+}
+
+static void release_texture_vram(int8_t tex_bank, uint32_t tex_offset, uint32_t tex_bytes,
+                                 int16_t pal_entry);
+
+bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_colors)
+{
+    if (slot < 0 || slot >= GX_MAX_TEXTURES || palette == NULL || pal_colors == 0)
+        return false;
+    gx_texture *t = &gx_textures[slot];
+    if (!t->in_use || !t->ready)
+        return false;
+
+    uint32_t pal_bytes = (uint32_t)pal_colors * 2u;
+    uint32_t format = (t->teximage_param >> 26) & 7u;
+    uint32_t pal_align = (format == TEX_FMT_PAL4) ? 8u : 16u;
+    uint32_t pal_shift = (format == TEX_FMT_PAL4) ? 3u : 4u;
+    uint64_t ha = 0, hb = 0;
+    hash_palette((const uint8_t *)palette, pal_bytes, &ha, &hb);
+
+    if (t->pal_entry >= 0 && gx_palettes[t->pal_entry].ref_count == 1 &&
+        gx_palettes[t->pal_entry].pal_bytes == pal_bytes) {
+        gx_palette *e = &gx_palettes[t->pal_entry];
+        copy_pal_chunk(e->pal_bank, e->pal_offset - pal_bank_base[e->pal_bank],
+                       (const uint8_t *)palette, pal_bytes);
+        e->hash_a = ha;
+        e->hash_b = hb;
+        return true;
+    }
+
+    int16_t new_entry = -1;
+    int8_t new_bank = -1;
+    uint32_t new_at = 0;
+    for (int16_t i = 0; i < GX_MAX_TEXTURES; i++) {
+        if (gx_palettes[i].ref_count == 0) {
+            new_entry = i;
+            break;
+        }
+    }
+    if (new_entry < 0)
+        return false;
+    for (int8_t b = 0; b < PAL_BANK_COUNT; b++) {
+        if (f3d_vram_pool_alloc(&gx_pal_pools[b], pal_bytes, pal_align, &new_at)) {
+            new_bank = b;
+            break;
+        }
+    }
+    if (new_bank < 0)
+        return false;
+
+    copy_pal_chunk(new_bank, new_at - pal_bank_base[new_bank], (const uint8_t *)palette, pal_bytes);
+    gx_palettes[new_entry] = (gx_palette){
+        .hash_a = ha,
+        .hash_b = hb,
+        .pal_offset = new_at,
+        .pal_bytes = pal_bytes,
+        .pal_bank = new_bank,
+        .ref_count = 1,
+        .ready = true,
+    };
+
+    int16_t old_entry = t->pal_entry;
+    if (old_entry >= 0) {
+        uint32_t reclaim_at = t->last_used_frame + 2u;
+        if (t->drawn && (int32_t)(gx.frame_seq - reclaim_at) < 0 &&
+            gx.retired_count < GX_MAX_TEXTURES) {
+            gx_retired[gx.retired_count++] = (gx_retired_vram){
+                .tex_offset = 0,
+                .tex_bytes = 0,
+                .reclaim_at = reclaim_at,
+                .tex_bank = -1,
+                .pal_entry = old_entry,
+            };
+        } else {
+            release_texture_vram(-1, 0, 0, old_entry);
+        }
+    }
+
+    t->pltt_base = new_at >> pal_shift;
+    t->pal_offset = new_at;
+    t->pal_bytes = pal_bytes;
+    t->pal_bank = new_bank;
+    t->pal_entry = new_entry;
+    if (gx.material.texture == slot)
+        gx.material.valid = false;
+    return true;
 }
 
 static void release_texture_vram(int8_t tex_bank, uint32_t tex_offset, uint32_t tex_bytes,
