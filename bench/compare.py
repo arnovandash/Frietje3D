@@ -17,6 +17,11 @@ def load(path):
             if not line.startswith("#") and len(line.split(None, 1)) == 2:
                 name, value = line.split(None, 1)
                 rows[name] = value.strip()
+    # A run without "done" stopped early or lost its tail: do not trust it.
+    if rows.get("done") != "yes":
+        print(f"FAILED RUN: {path} has no 'done yes' line", file=sys.stderr)
+    if "results.lost" in rows:
+        print(f"FAILED RUN: {path} lost results ({rows['results.lost']})", file=sys.stderr)
     return rows
 
 

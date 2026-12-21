@@ -21,16 +21,19 @@
 #define BENCH_ID "unknown"
 #endif
 
-#define MAX_RESULTS 200
+// bench_07 wrote 161 lines. Two slots are kept for the closing lines, so a
+// full array can never lose "done"; dropped or cut ids are counted instead.
+#define MAX_RESULTS 512
+#define RESERVED_RESULTS 2
 #define MAX_SUMMARY 18
 #define ROWS 19
 
 typedef struct {
-    char id[20], value[24];
+    char id[32], value[24];
 } result;
 
 static result results[MAX_RESULTS];
-static int result_count, saved_count;
+static int result_count, saved_count, dropped_count, cut_count;
 static char notes[MAX_SUMMARY][32];
 static int note_count;
 
@@ -85,14 +88,22 @@ static void log_line(const char *text)
 
 // ---------------------------------------------------------------- results
 
+static void store(const char *id, const char *text, int limit)
+{
+    if (result_count >= limit) {
+        dropped_count++;
+        return;
+    }
+    result *r = &results[result_count++];
+    if (strlcpy(r->id, id, sizeof(r->id)) >= sizeof(r->id))
+        cut_count++;
+    strlcpy(r->value, text, sizeof(r->value));
+}
+
 void put_text(const char *id, const char *text)
 {
-    char line[64];
-    if (result_count < MAX_RESULTS) {
-        result *r = &results[result_count++];
-        strlcpy(r->id, id, sizeof(r->id));
-        strlcpy(r->value, text, sizeof(r->value));
-    }
+    char line[80];
+    store(id, text, MAX_RESULTS - RESERVED_RESULTS);
     snprintf(line, sizeof(line), "BENCH|%s|%s", id, text);
     log_line(line);
 }
@@ -248,7 +259,14 @@ int main(void)
         tests[i].run();
         report_append(tests[i].name);
     }
-    put_text("done", "yes");
+    if (dropped_count || cut_count) {
+        char text[24];
+        snprintf(text, sizeof(text), "%d dropped %d cut", dropped_count, cut_count);
+        store("results.lost", text, MAX_RESULTS);
+        summary("LOST RESULTS: %s", text);
+    }
+    store("done", "yes", MAX_RESULTS);
+    log_line("BENCH|done|yes");
     report_append(NULL);
 
     int pages = 1 + (result_count + ROWS - 1) / ROWS, page = 0;
