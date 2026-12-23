@@ -73,11 +73,10 @@ D-pad or a touch drag orbits the camera.
 
 ## Smoke test
 
-Needs a melonDS build with the [melonds-ipc](https://github.com/arnovandash/melonds-ipc) patch and the software renderer.
+Runs on the shared bench emulator from [melonds-ipc](https://github.com/arnovandash/melonds-ipc). Start it only through the Frietje3D shim, which gives every run its own copy of the `frietje3d` SD card, settings and socket; never start `melonDS.app` directly.
 
 ```
-python3 tests/verify_ipc.py                      # against a running melonDS with the ROM loaded
-python3 tests/verify_ipc.py --launch /path/to/melonDS
+python3 tests/verify_ipc.py --launch ~/work/nintendo_ds/melonds-ipc/shims/frietje3d --socket /tmp/f3d_verify_$$.sock
 ```
 
 It resets, pauses, steps 60 frames, saves `build/verify/baseline.png`, holds a D-pad button for 30 frames, saves `moved.png`, then checks that the top screen changed, that the telemetry block in main RAM (`f3d_telemetry`) advanced exactly as the 30 Hz timestep predicts, that the ARM9 registers are sane and that a touch drag turns the camera. Exit status: 0 pass, 1 a check failed, 2 could not run.

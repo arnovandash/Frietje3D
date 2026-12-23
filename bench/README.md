@@ -17,9 +17,13 @@ Results from three real consoles, and what they mean for the engine, are in [RES
 ## Compare
 
 ```
-python3 bench/run_melonds.py /path/to/melonDS                  # writes build/bench_melonds.txt
+python3 bench/run_melonds.py ~/work/nintendo_ds/melonds-ipc/shims/frietje3d    # writes build/bench_melonds.txt
 python3 bench/compare.py bench/results/melonds.txt bench_01.txt
 ```
+
+The shim runs the emulator on its own copy of the `frietje3d` SD card and copies nothing back unless asked. To keep the card log as well: `NDS_EMU_COLLECT="f3d_bench/*.txt" NDS_EMU_OUT=DIR`. With `MELONDS_CACHE_MODEL=1` the emulator charges cache misses, within about 15 % of a DS Lite (see Atlas `Labs/NDS/test-bench.md`).
+
+`results/melonds.txt` is the plain melonDS run of the `bench_08` ROM (2026-12-23, through the shim).
 
 ## Results
 
