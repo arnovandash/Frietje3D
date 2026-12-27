@@ -105,6 +105,17 @@ int f3d_backend_load_texture_raw(const f3d_raw_texture *desc);
 // while keeping the current bank selection from f3d_backend_set_vram_banks().
 void f3d_backend_clear_textures(void);
 
+// Free every texture and queued upload, as free_texture does: what the last
+// frames drew is reclaimed by a later begin_frame, so nothing on screen is
+// overwritten. (clear_textures reclaims at once and is for when nothing is
+// being shown.)
+void f3d_backend_free_all_textures(void);
+
+// True when no upload is queued, no freed texture waits to be reclaimed and no
+// texture or palette memory is in use: the next scene starts with empty VRAM.
+// Needs up to three begin_frame / end_frame pairs after free_all_textures.
+bool f3d_backend_vram_empty(void);
+
 // Update a loaded texture's palette in VRAM (detaching safely if shared via dedup).
 bool f3d_backend_update_palette(int slot, const uint16_t *palette, uint16_t pal_colors);
 
@@ -160,6 +171,12 @@ bool f3d_backend_bind_texture(int slot);
 // the ones the baker gave out.
 int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
                             f3d_arena *staging);
+
+// Forget the loaded mesh pack, so that another one can be loaded. Waits for the
+// display list DMA; meshes already submitted stay in the frame. The pack's
+// tables and lists live in the caller's arenas: reset those after this call.
+// draw_mesh does nothing until the next load_meshes.
+void f3d_backend_unload_meshes(void);
 
 // Change the colours (BGR555) of a material, for every mesh that uses it,
 // from the next draw on. Unlit materials show `diffuse`. Out of range
