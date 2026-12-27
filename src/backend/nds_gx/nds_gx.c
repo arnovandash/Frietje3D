@@ -966,6 +966,12 @@ f3d_tex_stats f3d_backend_tex_stats(void)
 int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
                             f3d_arena *staging)
 {
+    return f3d_backend_load_meshes_mapped(f3dm, size, perm, staging, NULL, 0);
+}
+
+int f3d_backend_load_meshes_mapped(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
+                                   f3d_arena *staging, const int16_t *slot_of, uint32_t map_count)
+{
     f3dm_header h;
     if (gx.meshes != NULL || size < sizeof(h)) // one pack for now
         return -1;
@@ -999,6 +1005,18 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
         meshes = (const f3dm_mesh *)tables;
         parts = (const f3dm_part *)(tables + mesh_bytes);
         materials = (f3dm_material *)(tables + mesh_bytes + part_bytes);
+    }
+
+    // Pack texture numbers become the slots the caller loaded them into.
+    if (slot_of != NULL) {
+        for (int i = 0; i < h.material_count; i++) {
+            int t = materials[i].texture;
+            if (t < 0)
+                continue;
+            if ((uint32_t)t >= map_count || slot_of[t] < -1 || slot_of[t] >= GX_MAX_TEXTURES)
+                return -1;
+            materials[i].texture = slot_of[t];
+        }
     }
 
     uint32_t list_bytes = h.file_size - h.lists_offset;
@@ -1046,6 +1064,13 @@ void f3d_backend_unload_meshes(void)
     gx.mesh_count = 0;
     gx.material_count = 0;
     gx.material.valid = false;
+}
+
+int f3d_backend_material_texture(int material)
+{
+    if (material < 0 || material >= gx.material_count)
+        return -1;
+    return gx.materials[material].texture;
 }
 
 void f3d_backend_set_material_color(int material, uint16_t diffuse, uint16_t ambient)

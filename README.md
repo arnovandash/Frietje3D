@@ -42,6 +42,8 @@ Texture slots: up to 128 (upload queue: 64). `f3d_backend_set_vram_banks` select
 A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes, parts and materials. A mesh is a list of parts, and each part is one display list drawn with one material: colours, polygon attributes and a texture slot. Equal materials are stored once for the whole pack.
 
 - **Changing colours:** give a material a name in the baker, look up its number with `material_index`, and call `f3d_backend_set_material_color` at run time. Every mesh that uses it changes.
+- **Texture slots:** a material names a texture by number. `f3d_backend_load_meshes` takes that number as the slot, so the pack's textures must be loaded first and in order. `f3d_backend_load_meshes_mapped(..., slot_of, count)` looks each number up in a table instead, so textures can be loaded in any order, next to others; `f3d_backend_material_texture` tells which slot a material uses.
+- **Changing scenes:** stop drawing, `f3d_backend_unload_meshes`, `f3d_backend_free_all_textures`, then draw frames until `f3d_backend_vram_empty` (at most three), reset the arenas that held the pack and load the next. `f3d_backend_clear_textures` reclaims video memory at once, also what the picture on screen still reads: use it only while nothing is shown.
 - **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
 
 ## Limits measured on a real DS

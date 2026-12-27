@@ -172,6 +172,18 @@ bool f3d_backend_bind_texture(int slot);
 int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
                             f3d_arena *staging);
 
+// load_meshes, but the pack's texture numbers are looked up in `slot_of`:
+// a material that names texture N uses slot slot_of[N] (-1: untextured).
+// Load the pack's textures first, in any order and next to other textures,
+// and pass the slots they got. A texture number at or past `map_count`, or a
+// slot out of range, fails the load with -1. Nothing is looked up at draw time.
+int f3d_backend_load_meshes_mapped(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
+                                   f3d_arena *staging, const int16_t *slot_of, uint32_t map_count);
+
+// The texture slot a material of the loaded pack uses, or -1 (untextured, or
+// no such material).
+int f3d_backend_material_texture(int material);
+
 // Forget the loaded mesh pack, so that another one can be loaded. Waits for the
 // display list DMA; meshes already submitted stay in the frame. The pack's
 // tables and lists live in the caller's arenas: reset those after this call.

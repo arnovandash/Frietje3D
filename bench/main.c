@@ -216,6 +216,7 @@ static const struct {
     { "fill rate", test_fill },
     { "clipped colours", test_colour },
     { "textures", test_textures },
+    { "loading and scene change", test_loading },
     { "SD card", test_card },
     { "Slot-2 memory", test_slot2 },
 };

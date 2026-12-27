@@ -49,6 +49,20 @@ def tex_quad():
     return mesh
 
 
+def mapped_pack():
+    """Three quads: pack textures 0 and 1 and one untextured, for the slot table test."""
+    mesh = f3d.Mesh()
+    for i, texture in enumerate((0, 1, -1)):
+        dl = mesh.part(f3d.Material.unlit(f3d.rgb15(31, 31 - i, 31),
+                                          f3d.POLY_FRONT | f3d.POLY_ALPHA_OPAQUE, texture=texture))
+        dl.begin_quads()
+        for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            dl.texcoord((x + 1) * 32, (1 - y) * 32)
+            dl.vertex(x * 0.5 + i, y * 0.5, -2.0)
+        dl.quad_done()
+    return mesh
+
+
 def build_tex4x4():
     w, h = 128, 128
     green = f3d.rgb15(2, 30, 4)
@@ -66,6 +80,7 @@ def main():
               sphere(12, 20, (8, 14, 30)), tex_quad()]
     f3d.write_if_changed(os.path.join(out, "spheres.f3dm"), f3d.build_f3dm(meshes))
     f3d.write_if_changed(os.path.join(out, "tex4x4.f3dt"), build_tex4x4())
+    f3d.write_if_changed(os.path.join(out, "mapped.f3dm"), f3d.build_f3dm([mapped_pack()]))
 
 
 if __name__ == "__main__":

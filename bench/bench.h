@@ -61,6 +61,7 @@ void test_limits(void);
 void test_fill(void);
 void test_colour(void);
 void test_textures(void);
+void test_loading(void);
 void test_slot2(void);
 void test_card(void);
 
