@@ -49,6 +49,11 @@ DEPS         := $(OBJS:.o=.d)
 
 INCLUDES := -Isrc/core -Isrc/backend -I$(GENDIR) -I$(ASSETDIR) -I$(LIBNDS)/include
 DEFINES  := -DF3D_TARGET_NDS -D__NDS__ -D__BLOCKSDS__ -DARM9
+# make F3D_MAX_TEXTURES=256: more texture slots (default 128, see f3d_backend.h).
+# After changing it, rebuild from clean.
+ifneq ($(F3D_MAX_TEXTURES),)
+DEFINES  += -DF3D_MAX_TEXTURES=$(F3D_MAX_TEXTURES)
+endif
 ARCH     := -mthumb -mcpu=arm946e-s+nofp
 CFLAGS   := -O2 -Wall -Wextra $(ARCH) $(DEFINES) $(INCLUDES) \
             -ffunction-sections -fdata-sections -specs=$(SPECS)
@@ -124,7 +129,7 @@ $(ROM): $(ELF)
 # --- build inside the BlocksDS image. The image has no Python, so the bake
 # runs on the host first and the container only compiles. ---
 docker: bake
-	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make
+	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make F3D_MAX_TEXTURES=$(F3D_MAX_TEXTURES)
 
 # --- static library (core + nds_gx, no app or benchmark assets) ---
 LIB         := $(BUILD)/libfrietje3d_nds.a
@@ -137,7 +142,7 @@ $(LIB): $(ENGINE_OBJS)
 	@$(AR) rcs $@ $(ENGINE_OBJS)
 
 docker-lib: bake
-	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make lib
+	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make lib F3D_MAX_TEXTURES=$(F3D_MAX_TEXTURES)
 
 # --- hardware benchmark: the engine plus bench/, see bench/README.md ---
 BENCH_ROM   := $(NAME)-bench.nds
@@ -195,7 +200,7 @@ $(BENCH_ROM): $(BENCH_ELF)
 		"Frietje3D;Hardware benchmark;Atlas Labs"
 
 docker-bench: bench-bake
-	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make bench BENCH_ID=$(BENCH_ID)
+	$(DOCKER) run --rm -v "$(CURDIR)":/work -w /work $(DOCKER_IMAGE) make bench BENCH_ID=$(BENCH_ID) F3D_MAX_TEXTURES=$(F3D_MAX_TEXTURES)
 
 # --- host-side checks ---
 host-test: $(BAKE_STAMP)

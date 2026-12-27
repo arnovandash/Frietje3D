@@ -58,6 +58,13 @@ typedef struct {
     uint32_t pal_largest_free; // largest free block in one palette bank
 } f3d_tex_stats;
 
+// Texture slots. A town can need more than 128: build the engine and the game
+// with -DF3D_MAX_TEXTURES=256 (both, the same value). Each slot costs about
+// 90 bytes of main RAM (texture, palette and reclaim tables).
+#ifndef F3D_MAX_TEXTURES
+#define F3D_MAX_TEXTURES 128
+#endif
+
 // Why a texture did not load. Every failure is negative, so `slot < 0` still
 // means "not loaded".
 enum {

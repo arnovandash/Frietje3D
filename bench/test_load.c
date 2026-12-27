@@ -118,9 +118,10 @@ static bool test_errors(void)
     f3d_backend_clear_textures();
 
     int slot = 0, last = 0;
-    for (int i = 0; i <= 128 && slot >= 0; i++)
+    for (int i = 0; i <= F3D_MAX_TEXTURES && slot >= 0; i++)
         slot = last = load_tiny(2, 4, false);
     bool no_slot = last == F3D_LOAD_NO_SLOT;
+    put_int("load.slots.max", F3D_MAX_TEXTURES, "slots");
     f3d_backend_clear_textures();
 
     for (int i = 0; i <= 64 && slot != F3D_LOAD_QUEUE_FULL; i++)

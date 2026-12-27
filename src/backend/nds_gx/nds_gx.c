@@ -14,7 +14,7 @@
 #include "f3d_vram_alloc.h"
 #include "nds_gx_regs.h"
 
-#define GX_MAX_TEXTURES 128
+#define GX_MAX_TEXTURES F3D_MAX_TEXTURES
 #define GX_UPLOAD_QUEUE_CAP 64
 #define GX_UPLOAD_CHUNK_BYTES 2048
 #define CACHE_LINE 32
