@@ -181,6 +181,9 @@ static struct {
     bool view_is_identity;
     bool matrix_pushed;
     bool hw_counts;         // read the hardware's counters at the end of a frame
+    bool last_counted;      // the last frame that ended was counted
+    uint16_t last_hw_polys; // its counts, kept past the next begin_frame
+    uint16_t last_hw_verts;
     bool error_flags_seen;  // the first read only clears what start-up left
     f3d_frame_stats stats;
     f3d_gx_errors errors;
@@ -1056,6 +1059,11 @@ void f3d_backend_configure(const f3d_render_config *config)
     REG_F3D_CLEAR_COLOR = gx.clear_color;
     gx.swap_param = config->w_buffer ? 2u : 0u; // bit 1: W buffering
     gx.hw_counts = !config->skip_hw_counts;
+    if (!gx.hw_counts)
+        gx.last_counted = false;
+    // Writing 1 clears an error flag, so leave them 0 for begin_frame to collect.
+    uint16_t ctrl = REG_F3D_DISP3DCNT & (uint16_t)~(D3D_ACK_UNDERFLOW | D3D_ACK_OVERFLOW | D3D_BLEND);
+    REG_F3D_DISP3DCNT = ctrl | (config->blend ? D3D_BLEND : 0u);
 }
 
 void f3d_backend_set_fog(const f3d_fog_config *config)
@@ -1212,25 +1220,10 @@ bool f3d_backend_bind_texture(int slot)
     return false;
 }
 
-// `texture` replaces the texture of every material, unless it is NULL.
-ITCM_CODE F3D_ARM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
+// Send a mesh's parts, once its matrix is in place. `texture` replaces the
+// texture of every material, unless it is NULL.
+static inline __attribute__((always_inline)) void send_parts(const f3dm_mesh *m, const int *texture)
 {
-    if (mesh < 0 || mesh >= gx.mesh_count)
-        return;
-    const f3dm_mesh *m = &gx.meshes[mesh];
-    if (f3d_frustum_model_outside(&gx.frustum, model, gx.view_is_identity ? NULL : gx.view,
-                                  &m->centre, m->radius)) {
-        gx.stats.culled++;
-        return;
-    }
-
-    gx_flush_pending();
-    if (model != NULL) {
-        GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_MULT_4x3 << 8; // packed pair
-        gx_send12(model);
-        gx.matrix_pushed = true;
-    }
-
     const f3dm_part *part = &gx.parts[m->first_part];
     for (int i = 0; i < m->part_count; i++, part++) {
         const f3dm_material *mat = &gx.materials[part->material];
@@ -1251,6 +1244,60 @@ ITCM_CODE F3D_ARM_CODE static void draw_mesh(int mesh, const int *texture, const
     gx.stats.meshes++;
     gx.stats.polys += m->polys;
     gx.stats.verts += m->verts;
+}
+
+ITCM_CODE F3D_ARM_CODE static void draw_mesh(int mesh, const int *texture, const fx32 *model)
+{
+    if (mesh < 0 || mesh >= gx.mesh_count)
+        return;
+    const f3dm_mesh *m = &gx.meshes[mesh];
+    if (f3d_frustum_model_outside(&gx.frustum, model, gx.view_is_identity ? NULL : gx.view,
+                                  &m->centre, m->radius)) {
+        gx.stats.culled++;
+        return;
+    }
+
+    gx_flush_pending();
+    if (model != NULL) {
+        GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_MULT_4x3 << 8; // packed pair
+        gx_send12(model);
+        gx.matrix_pushed = true;
+    }
+    send_parts(m, texture);
+}
+
+// The position matrix becomes depth_scale * view * model. In position-only
+// mode a load leaves the vector matrix alone, so normals still see view *
+// model and lighting does not change. Push and pop act on both stacks.
+ITCM_CODE F3D_ARM_CODE void f3d_backend_draw_mesh_depth(int mesh, const fx32 *model, fx32 depth_scale)
+{
+    if (depth_scale == FX_ONE) {
+        draw_mesh(mesh, NULL, model);
+        return;
+    }
+    if (mesh < 0 || mesh >= gx.mesh_count)
+        return;
+    const f3dm_mesh *m = &gx.meshes[mesh];
+    if (f3d_frustum_model_outside_scaled(&gx.frustum, model, gx.view_is_identity ? NULL : gx.view,
+                                         &m->centre, m->radius, depth_scale)) {
+        gx.stats.culled++;
+        return;
+    }
+
+    fx32 near_view[12];
+    for (int i = 0; i < 12; i++)
+        near_view[i] = fx_mul(gx.view[i], depth_scale);
+    gx_flush_pending();
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION;
+    GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_LOAD_4x3 << 8; // packed pair
+    gx_send12(near_view);
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
+    if (model != NULL) {
+        GX_FIFO = GXCMD_MTX_MULT_4x3;
+        gx_send12(model);
+    }
+    gx.matrix_pushed = true;
+    send_parts(m, NULL);
 }
 
 ITCM_CODE F3D_ARM_CODE void f3d_backend_draw_mesh(int mesh, const fx32 *model)
@@ -1355,6 +1402,9 @@ ITCM_CODE void f3d_backend_end_frame(void)
         uint32_t count = REG_F3D_RAM_COUNT;
         gx.stats.hw_polys = count & 0xFFF;
         gx.stats.hw_verts = (count >> 16) & 0x1FFF;
+        gx.last_hw_polys = (uint16_t)gx.stats.hw_polys;
+        gx.last_hw_verts = (uint16_t)gx.stats.hw_verts;
+        gx.last_counted = true;
     }
     GX_CMD(GXCMD_SWAP_BUFFERS) = gx.swap_param; // takes effect at the next VBlank
 }
@@ -1367,6 +1417,14 @@ const f3d_frame_stats *f3d_backend_stats(void)
 f3d_gx_errors f3d_backend_errors(void)
 {
     return gx.errors;
+}
+
+f3d_near f3d_backend_near_limits(uint32_t max_polys, uint32_t max_verts)
+{
+    if (!gx.last_counted)
+        return F3D_NEAR_UNKNOWN;
+    return gx.last_hw_polys > max_polys || gx.last_hw_verts > max_verts ? F3D_NEAR_YES
+                                                                         : F3D_NEAR_NO;
 }
 
 #endif // F3D_TARGET_NDS

@@ -70,6 +70,7 @@
 
 // DISP3DCNT
 #define D3D_TEXTURE (1u << 0)
+#define D3D_BLEND (1u << 3)
 #define D3D_ANTIALIAS (1u << 4)
 #define D3D_FOG_ENABLE (1u << 7)
 #define D3D_FOG_SHIFT(s) (((uint16_t)(s) & 0xFu) << 8)

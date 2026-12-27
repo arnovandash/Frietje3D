@@ -42,7 +42,22 @@ Texture slots: up to 128 (upload queue: 64). `f3d_backend_set_vram_banks` select
 A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes, parts and materials. A mesh is a list of parts, and each part is one display list drawn with one material: colours, polygon attributes and a texture slot. Equal materials are stored once for the whole pack.
 
 - **Changing colours:** give a material a name in the baker, look up its number with `material_index`, and call `f3d_backend_set_material_color` at run time. Every mesh that uses it changes.
-- **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
+- **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` (and `f3d_backend_draw_mesh_depth`) skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
+
+## Optional features (off by default)
+
+Added for the Gran Turismo 2 port, which had built them around the engine. Off, they leave the picture and the speed unchanged (bench before and after within 2 %, the normal draw path compiles to the same instructions).
+
+- **See-through drawing:** `f3d_render_config.blend = true` sets the blend bit in `DISP3DCNT`, so polygons with alpha 1 to 30 mix with what is behind them. Off, they are drawn solid. `f3d_backend_configure` writes the bit without touching the two error flags, and `f3d_backend_set_fog` keeps it. Games that set `GL_BLEND` themselves after `configure` keep working.
+- **Depth nudge per mesh:** `f3d_backend_draw_mesh_depth(mesh, model, scale)` scales the mesh around the camera, after the view. The picture stays the same and only the depth changes, which settles flicker between surfaces that lie on each other. With the W buffer, `FX_ONE - FX_ONE / 64` brings a layer 1/64 of its distance nearer and `FX_ONE + FX_ONE / 32` moves it 1/32 farther. GT2 uses 1/64 per road paint layer (1/512 for a car's own layers), 1/32 farther for objects and 1/16 nearer for shadows and cars. The bounding sphere is tested after the same scale, and lighting does not change (only the position matrix is scaled). `scale == FX_ONE` is a plain `draw_mesh`.
+- **Nearly full check:** `f3d_backend_near_limits(max_polys, max_verts)` says whether the last frame that ended kept more than that many polygons or vertices (`F3D_NEAR_YES` / `F3D_NEAR_NO`), so a game can draw less before the hardware drops parts. It answers `F3D_NEAR_UNKNOWN` with `skip_hw_counts`, which leaves the counts at 0. Choose the thresholds yourself: a DS stops at about 1,700 quad-strip polygons or 1,536 separate quads. Ask with a higher and a lower pair for a margin that does not flicker. GT2 shortens its road above 1,750 polygons or 5,400 vertices and lengthens it below 1,600 and 4,900.
+
+## Notes from the Gran Turismo 2 port
+
+- When polygon memory is full, the DS drops what was sent last. Draw the most important things first.
+- The DS cannot add or subtract colours. Use see-through white for glow and smoke, and see-through black for shadows.
+- Overlapping see-through polygons only add up if they have different polygon IDs. Alpha 0 means wireframe, not invisible.
+- Real DS Lite against melonDS with its cache model (`MELONDS_CACHE_MODEL=1`), same GT2 replay ROM: 15.3 against 14.0 ms per step on average, 18.7 against 17.2 at worst, so the DS is about 9 % slower.
 
 ## Limits measured on a real DS
 

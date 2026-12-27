@@ -267,6 +267,24 @@ int main(void)
               f3d_frustum_sphere_outside(&open, w, r));
         CHECK(f3d_frustum_model_outside(&open, NULL, vw, &c, FX(1.5)) ==
               f3d_frustum_sphere_outside(&open, f3d_mat43_point(vw, c), FX(1.5)));
+        // scale 1.0 gives the plain answer, except where the extra unit of
+        // radius touches a plane
+        if (f3d_frustum_model_outside_scaled(&open, mb, vw, &c, FX(1.5), FX_ONE) != out)
+            CHECK(!f3d_frustum_sphere_outside(&open, f3d_mat43_point(vw, w), r + 1));
+        // a scaled mesh is never culled while a point of it is in view: test
+        // the centre and the six points of the sphere on the axes
+        fx32 s = FX(0.9) + abs(rnd(FX(0.2)));
+        if (f3d_frustum_model_outside_scaled(&open, mb, vw, &c, FX(1.5), s)) {
+            f3d_vec3 cv = f3d_mat43_point(vw, w);
+            fx32 rr = fx_mul(FX(1.5), s) - 2;
+            static const int axis[7][3] = { { 0, 0, 0 },  { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 },
+                                            { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+            for (int a = 0; a < 7; a++) {
+                f3d_vec3 q = { fx_mul(cv.x, s) + axis[a][0] * rr, fx_mul(cv.y, s) + axis[a][1] * rr,
+                               fx_mul(cv.z, s) + axis[a][2] * rr };
+                CHECK(f3d_frustum_sphere_outside(&open, q, 0));
+            }
+        }
         dropped += out;
     }
     CHECK(dropped > 500 && dropped < 4500);
