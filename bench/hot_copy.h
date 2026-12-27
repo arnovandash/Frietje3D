@@ -17,6 +17,7 @@
 #define f3d_isqrt32 HOT(isqrt32)
 #define f3d_length_up HOT(length_up)
 #define f3d_frustum_model_outside HOT(frustum_model_outside)
+#define f3d_frustum_model_outside_scaled HOT(frustum_model_outside_scaled)
 #define f3d_frustum_from_projection HOT(frustum_from_projection)
 #define f3d_frustum_sphere_outside HOT(frustum_sphere_outside)
 #define f3d_mat43_point HOT(mat43_point)

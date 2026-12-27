@@ -82,7 +82,16 @@ typedef struct {
     bool w_buffer;          // depth from W instead of Z (swap-buffers bit 1)
     bool skip_hw_counts;    // end_frame does not wait for the geometry engine, and
                             // hw_polys and hw_verts stay 0
+    bool blend;             // see-through polygons (alpha 1 to 30) mix with what is
+                            // behind them (DISP3DCNT bit 3). Off: they are drawn solid
 } f3d_render_config;
+
+// Answer of f3d_backend_near_limits.
+typedef enum {
+    F3D_NEAR_UNKNOWN = -1, // no counts: skip_hw_counts is set, or no frame has ended
+    F3D_NEAR_NO = 0,
+    F3D_NEAR_YES = 1,
+} f3d_near;
 
 typedef enum {
     F3D_FOG_LINEAR = 0,
@@ -278,6 +287,14 @@ void f3d_backend_set_projection(const fx32 projection[16]);
 // Like draw_mesh, but uses `texture` instead of the materials' baked slots.
 void f3d_backend_draw_mesh_textured(int mesh, int texture, const fx32 *model);
 
+// Like draw_mesh, but the mesh is also scaled by `depth_scale` around the
+// camera, after the view. The picture stays the same and only the depth
+// changes, which settles flicker between surfaces that lie on each other
+// (road paint, shadows, posters). Below FX_ONE comes nearer, above goes
+// farther: with the W buffer, FX_ONE - FX_ONE / 64 brings a layer 1/64 of its
+// distance nearer. Lighting is unchanged. FX_ONE is a plain draw_mesh.
+void f3d_backend_draw_mesh_depth(int mesh, const fx32 *model, fx32 depth_scale);
+
 // Flat-coloured screen-space primitives (stars, particles). Pixels of the
 // 256x192 screen, y down, no lighting, depth `w` (larger = further, meant
 // for the W buffer; below about 4095.0). begin/end save and restore the 3D
@@ -290,5 +307,14 @@ void f3d_backend_end_screen(void);
 
 const f3d_frame_stats *f3d_backend_stats(void);
 f3d_gx_errors f3d_backend_errors(void);
+
+// Whether the last frame that ended kept more than `max_polys` polygons or
+// more than `max_verts` vertices, so a game can draw less before the hardware
+// drops parts (f3d_backend_errors counts frames that already lost some). The
+// hardware holds 2,048 polygons and 6,144 vertices, but a DS stops at about
+// 1,700 quad-strip polygons or 1,536 separate quads, so leave room. Two calls
+// with a lower and a higher pair give a margin that does not flicker.
+// F3D_NEAR_UNKNOWN with skip_hw_counts, which leaves the counts at 0.
+f3d_near f3d_backend_near_limits(uint32_t max_polys, uint32_t max_verts);
 
 #endif // F3D_BACKEND_H

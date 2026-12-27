@@ -47,7 +47,22 @@ A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes,
 - **Texture slots:** a material names a texture by number. `f3d_backend_load_meshes` takes that number as the slot, so the pack's textures must be loaded first and in order. `f3d_backend_load_meshes_mapped(..., slot_of, count)` looks each number up in a table instead, so textures can be loaded in any order, next to others; `f3d_backend_material_texture` tells which slot a material uses.
 - **Meshes built at run time:** load a pack with placeholder meshes and room in its display lists, then between frames write lists into `f3d_backend_mesh_lists`, point parts at them with `f3d_backend_set_part` (checks the range and flushes the cache for the DMA) and give meshes new parts and bounding spheres with `f3d_backend_set_mesh`. This replaces writing into the loaded pack's tables directly, which depends on the file format. Nothing changes when drawing.
 - **Changing scenes:** stop drawing, `f3d_backend_unload_meshes`, `f3d_backend_free_all_textures`, then draw frames until `f3d_backend_vram_empty` (at most three), reset the arenas that held the pack and load the next. `f3d_backend_clear_textures` reclaims video memory at once, also what the picture on screen still reads: use it only while nothing is shown.
-- **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
+- **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` (and `f3d_backend_draw_mesh_depth`) skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
+
+## Optional features (off by default)
+
+Added for the Gran Turismo 2 port, which had built them around the engine. Off, they leave the picture and the speed unchanged (bench before and after within 2 %, the normal draw path compiles to the same instructions).
+
+- **See-through drawing:** `f3d_render_config.blend = true` sets the blend bit in `DISP3DCNT`, so polygons with alpha 1 to 30 mix with what is behind them. Off, they are drawn solid. `f3d_backend_configure` writes the bit without touching the two error flags, and `f3d_backend_set_fog` keeps it. Games that set `GL_BLEND` themselves after `configure` keep working.
+- **Depth nudge per mesh:** `f3d_backend_draw_mesh_depth(mesh, model, scale)` scales the mesh around the camera, after the view. The picture stays the same and only the depth changes, which settles flicker between surfaces that lie on each other. With the W buffer, `FX_ONE - FX_ONE / 64` brings a layer 1/64 of its distance nearer and `FX_ONE + FX_ONE / 32` moves it 1/32 farther. GT2 uses 1/64 per road paint layer (1/512 for a car's own layers), 1/32 farther for objects and 1/16 nearer for shadows and cars. The bounding sphere is tested after the same scale, and lighting does not change (normals use the unscaled matrices). The hardware multiplies the view, with only its translation scaled, by the scaled model, so only the model's entries are rounded: scaling the whole view would round its rotation anew for each scale, an error that grows with distance (1.6 cm between two layers at 50 m in GT2). `scale == FX_ONE` is a plain `draw_mesh`.
+- **Nearly full check:** `f3d_backend_near_limits(max_polys, max_verts)` says whether the last frame that ended kept more than that many polygons or vertices (`F3D_NEAR_YES` / `F3D_NEAR_NO`), so a game can draw less before the hardware drops parts. It answers `F3D_NEAR_UNKNOWN` with `skip_hw_counts`, which leaves the counts at 0. Choose the thresholds yourself: a DS stops at about 1,700 quad-strip polygons or 1,536 separate quads. Ask with a higher and a lower pair for a margin that does not flicker. GT2 shortens its road above 1,750 polygons or 5,400 vertices and lengthens it below 1,600 and 4,900.
+
+## Notes from the Gran Turismo 2 port
+
+- When polygon memory is full, the DS drops what was sent last. Draw the most important things first.
+- The DS cannot add or subtract colours. Use see-through white for glow and smoke, and see-through black for shadows.
+- Overlapping see-through polygons only add up if they have different polygon IDs. Alpha 0 means wireframe, not invisible.
+- Real DS Lite against melonDS with its cache model (`MELONDS_CACHE_MODEL=1`), same GT2 replay ROM: 15.3 against 14.0 ms per step on average, 18.7 against 17.2 at worst, so the DS is about 9 % slower.
 
 ## Good to know when making meshes
 

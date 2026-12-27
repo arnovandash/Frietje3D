@@ -162,3 +162,22 @@ F3D_HOT_CODE F3D_ARM_CODE bool f3d_frustum_model_outside(f3d_frustum *f, const f
         c = point(view, c);
     return sphere_outside(f, c, radius);
 }
+
+F3D_HOT_CODE F3D_ARM_CODE bool f3d_frustum_model_outside_scaled(f3d_frustum *f, const fx32 *model,
+                                                                const fx32 *view,
+                                                                const f3d_vec3 *centre,
+                                                                fx32 radius, fx32 scale)
+{
+    f3d_vec3 c = *centre;
+    if (model != NULL) {
+        c = point(model, c);
+        radius = f3d_mat43_radius(model, radius);
+    }
+    if (view != NULL)
+        c = point(view, c);
+    c.x = fx_mul(c.x, scale);
+    c.y = fx_mul(c.y, scale);
+    c.z = fx_mul(c.z, scale);
+    // The products round down, so one unit covers the centre's rounding too.
+    return sphere_outside(f, c, fx_mul(radius, scale) + 1);
+}

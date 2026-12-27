@@ -37,6 +37,7 @@
 #define GXCMD_MTX_LOAD_4x4 0x16
 #define GXCMD_MTX_LOAD_4x3 0x17
 #define GXCMD_MTX_MULT_4x3 0x19
+#define GXCMD_MTX_SCALE 0x1B
 #define GXCMD_COLOR 0x20
 #define GXCMD_VTX_16 0x23
 #define GXCMD_POLYGON_ATTR 0x29
@@ -70,6 +71,7 @@
 
 // DISP3DCNT
 #define D3D_TEXTURE (1u << 0)
+#define D3D_BLEND (1u << 3)
 #define D3D_ANTIALIAS (1u << 4)
 #define D3D_FOG_ENABLE (1u << 7)
 #define D3D_FOG_SHIFT(s) (((uint16_t)(s) & 0xFu) << 8)

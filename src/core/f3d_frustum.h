@@ -43,6 +43,12 @@ bool f3d_frustum_sphere_outside(f3d_frustum *f, f3d_vec3 centre, fx32 radius);
 bool f3d_frustum_model_outside(f3d_frustum *f, const fx32 *model, const fx32 *view,
                                const f3d_vec3 *centre, fx32 radius);
 
+// The same, for a mesh that is then scaled by `scale` (above 0) around the
+// camera, as f3d_backend_draw_mesh_depth draws it: centre and radius grow with
+// the scale after the view.
+bool f3d_frustum_model_outside_scaled(f3d_frustum *f, const fx32 *model, const fx32 *view,
+                                      const f3d_vec3 *centre, fx32 radius, fx32 scale);
+
 // Point times 4x3 matrix.
 f3d_vec3 f3d_mat43_point(const fx32 m[12], f3d_vec3 p);
 
