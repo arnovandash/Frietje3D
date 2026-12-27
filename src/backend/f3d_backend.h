@@ -205,6 +205,35 @@ int f3d_backend_material_texture(int material);
 // draw_mesh does nothing until the next load_meshes.
 void f3d_backend_unload_meshes(void);
 
+// Meshes built at run time (terrain, for example). Load a pack whose meshes
+// and parts are placeholders, with room in its display lists, then rewrite
+// lists, parts and meshes between frames (after end_frame, before the next
+// draw). Nothing changes when drawing. With `staging` NULL the pack itself is
+// written to, so it must be in RAM that may be written.
+//
+// The display list memory of the loaded pack (the staging copy, or the pack
+// itself with staging NULL), and its size in bytes. NULL when none is loaded.
+uint8_t *f3d_backend_mesh_lists(uint32_t *bytes);
+
+// Point a part at `words` words of display list at byte `list` of that memory,
+// drawn with `material`. Write the list first: this flushes it from the data
+// cache for the DMA. False (nothing changed) if anything is out of range; the
+// same rules as the loader: `list` 4-byte aligned, at least one word. To hide a
+// part, give its mesh fewer parts.
+bool f3d_backend_set_part(int part, uint32_t list, uint32_t words, int material);
+
+typedef struct {
+    f3d_vec3 centre;     // bounding sphere, model space: every vertex must be inside,
+    fx32 radius;         // or the mesh is culled while still in view
+    uint16_t first_part; // parts of the pack, as set_part numbers them
+    uint16_t part_count; // 0 draws nothing
+    uint16_t polys;      // for f3d_backend_stats only
+    uint16_t verts;
+} f3d_mesh_desc;
+
+// Replace a mesh's parts and bounding sphere. False if out of range.
+bool f3d_backend_set_mesh(int mesh, const f3d_mesh_desc *desc);
+
 // Change the colours (BGR555) of a material, for every mesh that uses it,
 // from the next draw on. Unlit materials show `diffuse`. Out of range
 // materials are ignored.

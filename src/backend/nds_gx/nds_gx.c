@@ -151,6 +151,12 @@ static gx_upload_job gx_upload_queue[GX_UPLOAD_QUEUE_CAP];
 static f3d_vram_pool gx_tex_pools[TEX_BANK_COUNT];
 static f3d_vram_pool gx_pal_pools[PAL_BANK_COUNT];
 
+// Sizes of the loaded pack, for set_part and set_mesh only (not read when drawing).
+static struct {
+    uint32_t part_count;
+    uint32_t list_bytes;
+} gx_pack;
+
 // In DTCM: the CPU works on this while DMA keeps main RAM busy, and a cache
 // miss then costs up to 25 times more (bench: lap.miss).
 static struct {
@@ -1061,6 +1067,8 @@ int f3d_backend_load_meshes_mapped(const uint8_t *f3dm, uint32_t size, f3d_arena
     gx.lists = lists;
     gx.mesh_count = h.mesh_count;
     gx.material_count = h.material_count;
+    gx_pack.part_count = h.part_count;
+    gx_pack.list_bytes = list_bytes;
     return 0;
 }
 
@@ -1074,6 +1082,44 @@ void f3d_backend_unload_meshes(void)
     gx.mesh_count = 0;
     gx.material_count = 0;
     gx.material.valid = false;
+    gx_pack.part_count = 0;
+    gx_pack.list_bytes = 0;
+}
+
+uint8_t *f3d_backend_mesh_lists(uint32_t *bytes)
+{
+    if (bytes != NULL)
+        *bytes = gx.lists != NULL ? gx_pack.list_bytes : 0;
+    return (uint8_t *)gx.lists;
+}
+
+bool f3d_backend_set_part(int part, uint32_t list, uint32_t words, int material)
+{
+    if (gx.lists == NULL || part < 0 || (uint32_t)part >= gx_pack.part_count || material < 0 ||
+        material >= gx.material_count || words == 0 || words > F3D_DMA_WORD_MASK ||
+        (list & 3) != 0 || list > gx_pack.list_bytes || words * 4 > gx_pack.list_bytes - list)
+        return false;
+    gx_flush_pending(); // the DMA may still read the old list
+    // DMA reads memory, not the cache: push the new list out of it.
+    DC_FlushRange(gx.lists + list, words * 4);
+    f3dm_part *p = (f3dm_part *)&gx.parts[part];
+    p->list = list;
+    p->words = words;
+    p->material = (uint16_t)material;
+    gx.material.valid = false;
+    return true;
+}
+
+bool f3d_backend_set_mesh(int mesh, const f3d_mesh_desc *desc)
+{
+    if (gx.meshes == NULL || desc == NULL || mesh < 0 || mesh >= gx.mesh_count ||
+        desc->radius < 0 || (uint32_t)desc->first_part + desc->part_count > gx_pack.part_count)
+        return false;
+    f3dm_mesh *m = (f3dm_mesh *)&gx.meshes[mesh];
+    *m = (f3dm_mesh){ .centre = desc->centre, .radius = desc->radius,
+                      .first_part = desc->first_part, .part_count = desc->part_count,
+                      .polys = desc->polys, .verts = desc->verts };
+    return true;
 }
 
 int f3d_backend_material_texture(int material)

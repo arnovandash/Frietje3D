@@ -149,11 +149,80 @@ static bool test_errors(void)
     return ok;
 }
 
+static uint32_t drawn_polys(void)
+{
+    frame();
+    f3d_backend_draw_mesh(0, NULL);
+    f3d_backend_end_frame();
+    return f3d_backend_stats()->hw_polys;
+}
+
+static uint32_t pack_xy(fx32 a, fx32 b) { return ((uint32_t)a & 0xFFFFu) | (uint32_t)b << 16; }
+
+// A mesh rewritten at run time: fewer parts, then a new list of two triangles.
+static bool test_runtime_mesh(void)
+{
+    static uint8_t staging_memory[2048] __attribute__((aligned(32)));
+    static f3d_arena staging;
+    f3d_arena_init(&arena, arena_memory, sizeof(arena_memory));
+    f3d_arena_init(&staging, staging_memory, sizeof(staging_memory));
+    bool loaded = f3d_backend_load_meshes(mapped_f3dm, mapped_f3dm_size, &arena, &staging) >= 0;
+    uint32_t bytes = 0;
+    uint8_t *lists = f3d_backend_mesh_lists(&bytes);
+    uint32_t baked = drawn_polys();
+
+    bool refused = !f3d_backend_set_part(3, 0, 1, 0) && !f3d_backend_set_part(0, 2, 1, 0) &&
+                   !f3d_backend_set_part(0, 0, 0, 0) && !f3d_backend_set_part(0, 0, bytes, 0) &&
+                   !f3d_backend_set_part(0, 0, 1, 99) &&
+                   !f3d_backend_set_mesh(0, &(f3d_mesh_desc){ .first_part = 2, .part_count = 2 }) &&
+                   !f3d_backend_set_mesh(1, &(f3d_mesh_desc){ .part_count = 1 });
+
+    f3d_mesh_desc one = { .centre = { FX(1.0), 0, FX(-2.0) }, .radius = FX(3.0),
+                          .first_part = 0, .part_count = 1, .polys = 1, .verts = 4 };
+    bool set = f3d_backend_set_mesh(0, &one);
+    uint32_t first_only = drawn_polys();
+
+    // Two triangles, one command per header word.
+    static const fx32 corner[6][2] = { { FX(-0.5), FX(-0.5) }, { FX(0.5), FX(-0.5) },
+                                       { 0, FX(0.5) }, { FX(0.5), FX(-0.5) },
+                                       { FX(1.5), FX(-0.5) }, { FX(1.0), FX(0.5) } };
+    uint32_t words = 0;
+    uint32_t *out = (uint32_t *)lists;
+    bool room = lists != NULL && bytes >= 21 * 4;
+    if (room) {
+        out[words++] = 0x40; // BEGIN_VTXS
+        out[words++] = 0;    // triangles
+        for (int i = 0; i < 6; i++) {
+            out[words++] = 0x23; // VTX_16
+            out[words++] = pack_xy(corner[i][0], corner[i][1]);
+            out[words++] = (uint32_t)FX(-2.0) & 0xFFFFu;
+        }
+        out[words++] = 0x41; // END_VTXS
+    }
+    bool rewritten = room && f3d_backend_set_part(0, 0, words, 0);
+    uint32_t triangles = drawn_polys();
+
+    one.part_count = 0;
+    bool emptied = f3d_backend_set_mesh(0, &one);
+    uint32_t none = drawn_polys();
+
+    bool ok = loaded && baked == 3 && refused && set && first_only == 1 && rewritten &&
+              triangles == 2 && emptied && none == 0;
+    put_text("load.runtime", ok ? "ok" : "fail");
+    if (!ok)
+        summary("runtime: %d %lu %d %d %lu %d %lu %lu (%lu B)", loaded, (unsigned long)baked,
+                refused, set, (unsigned long)first_only, rewritten, (unsigned long)triangles,
+                (unsigned long)none, (unsigned long)bytes);
+    f3d_backend_unload_meshes();
+    return ok;
+}
+
 void test_loading(void)
 {
     bool scene = test_scene();
     bool slots = test_slots();
     bool errors = test_errors();
+    bool runtime = test_runtime_mesh();
 
     // Back to the state the other tests expect.
     f3d_backend_unload_meshes();
@@ -162,5 +231,5 @@ void test_loading(void)
     bool back = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size) == 0 &&
                 f3d_backend_load_meshes(spheres_f3dm, spheres_f3dm_size, &arena, NULL) == 0;
     put_text("load.restore", back ? "ok" : "fail");
-    summary("Loading: %s", scene && slots && errors && back ? "ok" : "FAIL");
+    summary("Loading: %s", scene && slots && errors && runtime && back ? "ok" : "FAIL");
 }
