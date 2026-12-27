@@ -1284,18 +1284,40 @@ ITCM_CODE F3D_ARM_CODE void f3d_backend_draw_mesh_depth(int mesh, const fx32 *mo
         return;
     }
 
-    fx32 near_view[12];
-    for (int i = 0; i < 12; i++)
+    // Scaling around the camera is s * (model, then view). The hardware does the
+    // product: load the view with only its translation scaled, then multiply by
+    // the scaled model. That rounds the model's entries, as a game scaling its
+    // own camera-relative model does. Scaling the whole view instead rounds its
+    // 4.12 rotation anew for each scale, and that error grows with distance
+    // (1.6 cm between two layers at 50 m in GT2).
+    fx32 near_view[12], near_model[12];
+    memcpy(near_view, gx.view, sizeof(near_view));
+    for (int i = 9; i < 12; i++)
         near_view[i] = fx_mul(gx.view[i], depth_scale);
+    if (model != NULL)
+        for (int i = 0; i < 12; i++)
+            near_model[i] = fx_mul(model[i], depth_scale);
     gx_flush_pending();
-    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION;
-    GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_LOAD_4x3 << 8; // packed pair
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR; // normals: model and view, unscaled
+    if (model != NULL) {
+        GX_FIFO = GXCMD_MTX_PUSH | GXCMD_MTX_MULT_4x3 << 8; // packed pair
+        gx_send12(model);
+    } else {
+        GX_CMD(GXCMD_MTX_PUSH) = 0;
+    }
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION;        // positions: scaled
+    GX_FIFO = GXCMD_MTX_LOAD_4x3;
     gx_send12(near_view);
-    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
     if (model != NULL) {
         GX_FIFO = GXCMD_MTX_MULT_4x3;
-        gx_send12(model);
+        gx_send12(near_model);
+    } else {
+        GX_FIFO = GXCMD_MTX_SCALE;
+        GX_FIFO = (uint32_t)depth_scale;
+        GX_FIFO = (uint32_t)depth_scale;
+        GX_FIFO = (uint32_t)depth_scale;
     }
+    GX_CMD(GXCMD_MTX_MODE) = GX_MTX_POSITION_VECTOR;
     gx.matrix_pushed = true;
     send_parts(m, NULL);
 }
