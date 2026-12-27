@@ -304,6 +304,7 @@ int main(void)
         f3d_vram_pool_init(&vp, 0x1000, 1024);
         CHECK(f3d_vram_pool_used(&vp) == 0);
         CHECK(f3d_vram_pool_free_bytes(&vp) == 1024);
+        CHECK(f3d_vram_pool_largest_free(&vp) == 1024);
 
         uint32_t a = 0, b = 0, c = 0, d = 0;
         CHECK(f3d_vram_pool_alloc(&vp, 128, 16, &a) && a == 0x1000);
@@ -313,6 +314,9 @@ int main(void)
 
         // Allocate inside the alignment pad left before c
         CHECK(f3d_vram_pool_alloc(&vp, 64, 16, &d) && d == 0x1150);
+        // Free: 0x1148..0x1150 (8), 0x1190..0x1200 (112), 0x1264..0x1400 (412)
+        CHECK(f3d_vram_pool_free_bytes(&vp) == 1024 - 428 - 64);
+        CHECK(f3d_vram_pool_largest_free(&vp) == 0x1400 - 0x1264);
         // Free b then d -> left+right coalesce with pad, then free c -> full tail merge
         CHECK(f3d_vram_pool_free(&vp, b, 200));
         CHECK(f3d_vram_pool_free(&vp, d, 64));
@@ -324,6 +328,7 @@ int main(void)
         // Exhaustion and invalid frees
         CHECK(f3d_vram_pool_alloc(&vp, 1024, 8, &a) && a == 0x1000);
         CHECK(!f3d_vram_pool_alloc(&vp, 8, 8, &b));
+        CHECK(f3d_vram_pool_largest_free(&vp) == 0);
         CHECK(!f3d_vram_pool_free(&vp, 0x0FF0, 16));
         CHECK(f3d_vram_pool_free(&vp, 0x1000, 1024));
         CHECK(!f3d_vram_pool_free(&vp, 0x1000, 16)); // double free

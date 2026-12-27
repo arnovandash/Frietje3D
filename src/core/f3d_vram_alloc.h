@@ -37,4 +37,8 @@ bool f3d_vram_pool_free(f3d_vram_pool *pool, uint32_t offset, uint32_t size);
 uint32_t f3d_vram_pool_used(const f3d_vram_pool *pool);
 uint32_t f3d_vram_pool_free_bytes(const f3d_vram_pool *pool);
 
+// Size of the largest free span: the biggest block that can still be
+// allocated (before alignment). Free bytes may lie in many small pieces.
+uint32_t f3d_vram_pool_largest_free(const f3d_vram_pool *pool);
+
 #endif // F3D_VRAM_ALLOC_H

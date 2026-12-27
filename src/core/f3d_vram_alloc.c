@@ -122,3 +122,14 @@ uint32_t f3d_vram_pool_free_bytes(const f3d_vram_pool *pool)
 {
     return pool ? (pool->capacity - pool->used) : 0;
 }
+
+uint32_t f3d_vram_pool_largest_free(const f3d_vram_pool *pool)
+{
+    uint32_t largest = 0;
+    if (pool == NULL)
+        return 0;
+    for (uint32_t i = 0; i < pool->span_count; i++)
+        if (pool->free_spans[i].size > largest)
+            largest = pool->free_spans[i].size;
+    return largest;
+}

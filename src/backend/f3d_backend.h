@@ -53,7 +53,21 @@ typedef struct {
     uint32_t tex_vram_used; // bytes currently allocated across enabled texture banks
     uint32_t pal_vram_used; // bytes currently allocated across enabled palette banks
     uint32_t pal_dedup_hits; // textures that reused a resident palette
+    uint32_t tex_largest_free; // largest free block in one texture bank: the biggest
+                               // texture that still fits (4x4 textures: banks A and C only)
+    uint32_t pal_largest_free; // largest free block in one palette bank
 } f3d_tex_stats;
+
+// Why a texture did not load. Every failure is negative, so `slot < 0` still
+// means "not loaded".
+enum {
+    F3D_LOAD_INVALID = -1,     // not a valid texture (or a bad descriptor)
+    F3D_LOAD_NO_SLOT = -2,     // every texture slot is in use
+    F3D_LOAD_NO_VRAM = -3,     // no texture bank has a free block that large (see
+                               // tex_largest_free), or a 4x4 texture without bank B
+    F3D_LOAD_NO_PALETTE = -4,  // palette memory or the palette table is full
+    F3D_LOAD_QUEUE_FULL = -5,  // queue_texture only: the upload queue is full
+};
 
 typedef struct {
     uint16_t clear_color;   // BGR555
@@ -95,7 +109,7 @@ typedef struct {
 } f3d_raw_texture;
 
 // Upload a baked .f3dt texture and its palette to video memory.
-// Returns a texture slot (>= 0), or -1 if the data is invalid or does not fit.
+// Returns a texture slot (>= 0), or a negative F3D_LOAD_* code saying why not.
 int f3d_backend_load_texture(const uint8_t *f3dt, uint32_t size);
 
 // Upload a texture directly from raw pixel/index/palette pointers without a .f3dt wrapper.
@@ -138,7 +152,8 @@ void f3d_backend_free_texture(int slot);
 // Reserve a texture slot and VRAM blocks for `f3dt` and queue its data for
 // incremental scanline-safe upload. While pending, meshes using this slot draw
 // untextured with `placeholder_color` (BGR555). `f3dt` must stay valid until
-// f3d_backend_texture_ready(slot) returns true. Returns slot >= 0, or -1.
+// f3d_backend_texture_ready(slot) returns true. Returns slot >= 0, or a
+// negative F3D_LOAD_* code.
 int f3d_backend_queue_texture(const uint8_t *f3dt, uint32_t size, uint16_t placeholder_color);
 
 // Raw-pointer counterpart to f3d_backend_queue_texture (zero .f3dt wrapper).

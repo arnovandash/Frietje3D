@@ -9,6 +9,7 @@
 #include "checker_f3dt.h"
 #include "mapped_f3dm.h"
 #include "spheres_f3dm.h"
+#include "tex4x4_f3dt.h"
 
 static uint8_t arena_memory[1024] __attribute__((aligned(32)));
 static f3d_arena arena;
@@ -76,10 +77,83 @@ static bool test_slots(void)
     return ok;
 }
 
+static uint8_t tiny_texels[64] __attribute__((aligned(4))); // 8x8, 256 colours
+static uint16_t tiny_palette[256];
+
+static int load_tiny(uint8_t format, uint16_t colours, bool queue)
+{
+    f3d_raw_texture d = { .texels = tiny_texels, .palette = tiny_palette,
+                          .tex_bytes = format == 4 ? 64u : 16u, .pal_colors = colours,
+                          .width = 8, .height = 8, .format = format };
+    return queue ? f3d_backend_queue_texture_raw(&d, 0) : f3d_backend_load_texture_raw(&d);
+}
+
+// Every reason a texture can fail to load has its own code, and the largest
+// free block shows when free memory lies in pieces.
+static bool test_errors(void)
+{
+    f3d_backend_clear_textures();
+    f3d_backend_set_vram_banks(F3D_VRAM_A, F3D_VRAM_E);
+    bool invalid = f3d_backend_load_texture(checker_f3dt, 4) == F3D_LOAD_INVALID;
+    bool no_b = f3d_backend_load_texture(tex4x4_f3dt, tex4x4_f3dt_size) == F3D_LOAD_NO_VRAM;
+    f3d_raw_texture huge = { .texels = tiny_texels, .palette = tiny_palette,
+                             .tex_bytes = 1024u * 1024u, .pal_colors = 256, .width = 1024,
+                             .height = 1024, .format = 4 };
+    bool no_vram = f3d_backend_load_texture_raw(&huge) == F3D_LOAD_NO_VRAM;
+
+    // Pieces: three textures, the middle one freed.
+    f3d_tex_stats empty = f3d_backend_tex_stats();
+    int a = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    int b = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    int c = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size);
+    f3d_tex_stats three = f3d_backend_tex_stats();
+    f3d_backend_free_texture(b);
+    f3d_tex_stats holed = f3d_backend_tex_stats();
+    uint32_t free_bytes = 128u * 1024u - holed.tex_vram_used;
+    bool largest = empty.tex_largest_free == 128u * 1024u &&
+                   three.tex_largest_free == 128u * 1024u - three.tex_vram_used &&
+                   holed.tex_largest_free == three.tex_largest_free &&
+                   free_bytes > holed.tex_largest_free && empty.pal_largest_free > 0 && a >= 0 &&
+                   c >= 0;
+    f3d_backend_clear_textures();
+
+    int slot = 0, last = 0;
+    for (int i = 0; i <= 128 && slot >= 0; i++)
+        slot = last = load_tiny(2, 4, false);
+    bool no_slot = last == F3D_LOAD_NO_SLOT;
+    f3d_backend_clear_textures();
+
+    for (int i = 0; i <= 64 && slot != F3D_LOAD_QUEUE_FULL; i++)
+        slot = load_tiny(2, 4, true);
+    bool queue_full = slot == F3D_LOAD_QUEUE_FULL;
+    f3d_backend_clear_textures();
+
+    // Bank F holds 16 KB: 32 different 256-colour palettes.
+    f3d_backend_set_vram_banks(F3D_VRAM_A, F3D_VRAM_F);
+    slot = 0;
+    int loaded = 0;
+    for (int i = 0; i < 40 && slot >= 0; i++) {
+        tiny_palette[0] = (uint16_t)i;
+        slot = load_tiny(4, 256, false);
+        loaded += slot >= 0;
+    }
+    bool no_palette = slot == F3D_LOAD_NO_PALETTE && loaded == 32;
+    f3d_backend_set_vram_banks(F3D_VRAM_A, F3D_VRAM_E);
+
+    bool ok = invalid && no_b && no_vram && largest && no_slot && queue_full && no_palette;
+    put_text("load.errors", ok ? "ok" : "fail");
+    put_text("load.largest", largest ? "ok" : "fail");
+    if (!ok)
+        summary("errors: inv %d noB %d vram %d slot %d queue %d pal %d (%d)", invalid, no_b,
+                no_vram, no_slot, queue_full, no_palette, loaded);
+    return ok;
+}
+
 void test_loading(void)
 {
     bool scene = test_scene();
     bool slots = test_slots();
+    bool errors = test_errors();
 
     // Back to the state the other tests expect.
     f3d_backend_unload_meshes();
@@ -88,5 +162,5 @@ void test_loading(void)
     bool back = f3d_backend_load_texture(checker_f3dt, checker_f3dt_size) == 0 &&
                 f3d_backend_load_meshes(spheres_f3dm, spheres_f3dm_size, &arena, NULL) == 0;
     put_text("load.restore", back ? "ok" : "fail");
-    summary("Loading: %s", scene && slots && back ? "ok" : "FAIL");
+    summary("Loading: %s", scene && slots && errors && back ? "ok" : "FAIL");
 }
