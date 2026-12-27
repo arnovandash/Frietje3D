@@ -49,6 +49,15 @@ A `.f3dm` pack (version 2, layout in `tools/f3d_bake/f3d_bake.py`) holds meshes,
 - **Changing scenes:** stop drawing, `f3d_backend_unload_meshes`, `f3d_backend_free_all_textures`, then draw frames until `f3d_backend_vram_empty` (at most three), reset the arenas that held the pack and load the next. `f3d_backend_clear_textures` reclaims video memory at once, also what the picture on screen still reads: use it only while nothing is shown.
 - **Culling:** each mesh has a baked bounding sphere. `f3d_backend_draw_mesh` skips meshes that are fully outside the view. `f3d_backend_stats` counts them in `culled`. Model matrices may rotate, scale and move, but not shear.
 
+## Good to know when making meshes
+
+Learned in the Daggerfall port. None of these needs an engine change.
+
+- **Handedness:** the engine is right-handed: x to the right, y up, the camera looks down -z. Data from a left-handed source (Daggerfall Unity's `(x, -y, z)`, for example) comes out mirrored, and a mirrored world can look right for weeks. Check a new converter with something that is not symmetric: writing, the direction of textures, a known map.
+- **Front or back of a quad:** the DS decides it from the quad's first three corners. A bent quad (a ground quad over a ridge) can be dropped whole and leave a hole in one-sided geometry. Keep quads flat, split bent ones into triangles, or draw that geometry from both sides (`POLY_BACK` as well), which costs little. Seen in melonDS, not yet confirmed on a DS.
+- **Cracks between meshes:** two meshes that share an edge can leave gaps of single pixels, because each is transformed by its own matrix. Let the edge vertices reach a few millimetres past the shared edge, along the slope of their own quad: reaching out level opens a slit of its own on a slope.
+- **A sky without polygons:** clear with alpha 0 (`clear_transparent`) and change the 2D backdrop colour (`BG_PALETTE[0]`) per line in an HBlank handler: a graded sky that costs no polygons.
+
 ## Limits measured on a real DS
 
 melonDS is more generous than the hardware. Stay inside these, even if a scene looks right in the emulator:
