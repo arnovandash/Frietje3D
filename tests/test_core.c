@@ -6,6 +6,7 @@
 
 #include "arena.h"
 #include "camera.h"
+#include "f3d_fog.h"
 #include "f3d_frustum.h"
 #include "f3d_space.h"
 #include "f3d_vram_alloc.h"
@@ -295,6 +296,30 @@ int main(void)
                 d2 += (q - to[a]) * (q - to[a]);
             }
             CHECK(sqrt(d2) <= grown);
+        }
+    }
+
+    // Fog distances for the W buffer: Daggerfall's 25 to 57 units is offset 200, shift 7
+    {
+        uint16_t off = 0;
+        uint8_t sh = 0;
+        fx32 real = 0;
+        CHECK(f3d_fog_w_range(FX(25.0), FX(57.0), &off, &sh, &real) && off == 200 && sh == 7 &&
+              real == FX(57.0));
+        CHECK(f3d_fog_w_range(FX(25.0), FX(60.0), &off, &sh, &real) && sh == 7 && real == FX(57.0));
+        CHECK(f3d_fog_w_range(FX(25.0), FX(75.0), &off, &sh, &real) && sh == 6 && real == FX(89.0));
+        CHECK(f3d_fog_w_range(0, FX(0.01), &off, &sh, &real) && off == 0 && sh == 10);
+        CHECK(f3d_fog_w_range(0, FX(4000.0), &off, &sh, &real) && sh == 0);
+        CHECK(!f3d_fog_w_range(FX(10.0), FX(10.0), &off, &sh, &real));
+        CHECK(!f3d_fog_w_range(FX(-1.0), FX(10.0), &off, &sh, &real));
+        CHECK(!f3d_fog_w_range(FX(4096.0), FX(5000.0), &off, &sh, &real));
+        // Every result lies within a factor 1.5 of the asked span, on both sides
+        for (int i = 1; i < 400; i++) {
+            fx32 want = FX(0.25) * i;
+            CHECK(f3d_fog_w_range(FX(5.0), FX(5.0) + want, &off, &sh, &real));
+            fx32 got = real - FX(5.0);
+            if (sh > 0 && sh < 10)
+                CHECK(2 * got <= 3 * want && 3 * got >= 2 * want);
         }
     }
 
