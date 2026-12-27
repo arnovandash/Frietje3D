@@ -808,6 +808,18 @@ void f3d_backend_free_texture(int slot)
         gx.material.valid = false;
 }
 
+void f3d_backend_free_all_textures(void)
+{
+    for (int i = 0; i < GX_MAX_TEXTURES; i++)
+        f3d_backend_free_texture(i);
+}
+
+bool f3d_backend_vram_empty(void)
+{
+    f3d_tex_stats s = f3d_backend_tex_stats();
+    return s.pending == 0 && gx.retired_count == 0 && s.tex_vram_used == 0 && s.pal_vram_used == 0;
+}
+
 static int push_upload_job(int slot, uint16_t placeholder_color, const uint8_t *tex_src,
                            const uint8_t *idx_src, const uint8_t *pal_src, uint32_t idx_bytes)
 {
@@ -1022,6 +1034,18 @@ int f3d_backend_load_meshes(const uint8_t *f3dm, uint32_t size, f3d_arena *perm,
     gx.mesh_count = h.mesh_count;
     gx.material_count = h.material_count;
     return 0;
+}
+
+void f3d_backend_unload_meshes(void)
+{
+    gx_flush_pending(); // the DMA reads the lists we are about to give back
+    gx.meshes = NULL;
+    gx.parts = NULL;
+    gx.materials = NULL;
+    gx.lists = NULL;
+    gx.mesh_count = 0;
+    gx.material_count = 0;
+    gx.material.valid = false;
 }
 
 void f3d_backend_set_material_color(int material, uint16_t diffuse, uint16_t ambient)

@@ -126,6 +126,21 @@ int main(void)
                                              &staging_arena);
     if (first_mesh < 0)
         fatal("meshes");
+
+    // Scene change check: give everything back, then load the same scene again.
+    // Nothing has been shown yet, so the VRAM is free at once.
+    f3d_backend_unload_meshes();
+    f3d_backend_free_all_textures();
+    if (!f3d_backend_vram_empty())
+        fatal("vram not empty");
+    f3d_arena_reset(&perm_arena);
+    f3d_arena_reset(&staging_arena);
+    if (f3d_backend_load_texture(checker_f3dt, checker_f3dt_size) < 0)
+        fatal("texture reload");
+    first_mesh = f3d_backend_load_meshes(bench_f3dm, bench_f3dm_size, &perm_arena,
+                                         &staging_arena);
+    if (first_mesh < 0)
+        fatal("meshes reload");
     f3d_backend_set_light((f3d_vec3){ FX(-0.5), FX(-0.77), FX(-0.4) }, RGB15(31, 31, 31));
 
     // The projection never changes, so it lives in the permanent arena.
